@@ -87,7 +87,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "788b55760aca43edbde8f7c5e947f648"
   }, {
     "url": "index.html",
-    "revision": "1dab8f0ee19a80cc069bed38328cfa0b"
+    "revision": "ab1bc92499e97666620da626911cccc7"
   }, {
     "url": "icon.svg",
     "revision": "4240cf878422535ae351d644627a1f1f"
@@ -197,13 +197,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/vazirmatn-arabic-400-normal-C4W5XURk.woff",
     "revision": null
   }, {
-    "url": "assets/index-lMeoERuB.js",
+    "url": "assets/index-kh6XeGOV.css",
     "revision": null
   }, {
-    "url": "assets/index-BGztPPuG.css",
-    "revision": null
-  }, {
-    "url": "assets/div_lashkar_splash_1797417519076-BpZuEJpq.jpg",
+    "url": "assets/index-BrHZRPn2.js",
     "revision": null
   }, {
     "url": "assets/amiri-latin-ext-700-normal-Ck-lxu84.woff",
@@ -243,6 +240,9 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": null
   }, {
     "url": "assets/aistudio/_____-______2d88c633.jpg",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/IMG_20261217_195054_998_5a8f0ce4.jpg",
     "revision": null
   }, {
     "url": "assets/aistudio/52852bb937ec4fb29557cbf26d4419f8_f6a4c239.png",

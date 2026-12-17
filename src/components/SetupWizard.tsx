@@ -16,7 +16,6 @@ import {
 import { AIDifficulty, GameMode, PlayerSide } from '../game/types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ZavarehBackdrop } from './ZavarehBackdrop';
-import splashArtwork from '../assets/images/div_lashkar_splash_1797417519076.jpg';
 
 export type SetupStep = 'splash' | 'mode' | 'players' | 'difficulty';
 
@@ -43,7 +42,7 @@ interface SetupWizardProps {
 }
 
 const LOGO_URL = '/pwa-192x192.png';
-const SPLASH_URL = splashArtwork;
+const SPLASH_URL = '/assets/aistudio/IMG_20261217_195054_998_5a8f0ce4.jpg';
 
 const IwanArchOrnament: React.FC = () => (
   <svg
@@ -100,10 +99,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
         <div
           className="animate-panel-enter relative w-full max-h-full rounded-3xl bg-[#FAF6EE]/95 backdrop-blur-sm border border-amber-900/18 shadow-[0_24px_60px_-18px_rgba(45,28,16,0.34)] flex flex-col overflow-hidden"
-          style={{ maxWidth: 'min(36rem, max(18rem, calc(46dvh * 1200 / 896)))' }}
+          style={{ maxWidth: 'min(36rem, max(18rem, calc(46dvh * 4 / 3)))' }}
         >
-          {/* Full Uncropped Rectangular Splash Artwork Matching Card Width */}
-          <div className="relative w-full aspect-[1200/896] overflow-hidden shrink-0 bg-[#24160e]">
+          {/* Full Uncropped 4:3 Rectangular Splash Artwork Matching Card Width */}
+          <div className="relative w-full aspect-[4/3] overflow-hidden shrink-0 bg-[#24160e]">
             {!splashFailed ? (
               <img
                 src={SPLASH_URL}
