@@ -1073,17 +1073,17 @@ export default function App() {
             />
 
             {/* Compact Live Turn Prompt & Hint Overlay */}
-            <div className="mt-1.5 w-full max-w-[520px] space-y-1 text-center px-1 min-w-0">
-              <p className="text-[11px] sm:text-xs text-stone-800 font-semibold truncate">
+            <div className="mt-1 w-full max-w-[520px] space-y-0.5 text-center px-1 min-w-0">
+              <p className="text-[11px] sm:text-xs text-stone-800 font-semibold leading-4">
                 {helperMessage}
               </p>
               {mode === 'stages' && activeStage && showStageHint ? (
-                <div className="rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1.5 text-[11px] sm:text-xs text-amber-950 leading-5">
+                <div className="rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1 text-[11px] sm:text-xs text-amber-950 leading-4 sm:leading-5">
                   {activeStage.hint}
                 </div>
               ) : (
                 lastMoveSummary && (
-                  <p className="text-[11px] text-teal-900 font-medium truncate">
+                  <p className="text-[10px] sm:text-[11px] text-teal-900 font-medium leading-4">
                     {lastMoveSummary}
                   </p>
                 )

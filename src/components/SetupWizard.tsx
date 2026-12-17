@@ -98,16 +98,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       <div className="relative h-dvh w-full overflow-hidden flex items-center justify-center p-2.5 sm:p-4">
         <ZavarehBackdrop />
 
-        <div className="animate-panel-enter relative w-full max-w-xl max-h-full rounded-3xl bg-[#FAF6EE]/95 backdrop-blur-sm border border-amber-900/18 shadow-[0_24px_60px_-18px_rgba(45,28,16,0.34)] flex flex-col overflow-hidden">
-          {/* Full Uncropped Splash Artwork (4:3 natural aspect preserved) */}
-          <div className="relative w-full aspect-[4/3] max-h-[38dvh] sm:max-h-[42dvh] bg-[#24160e] overflow-hidden shrink-0 flex items-center justify-center">
+        <div
+          className="animate-panel-enter relative w-full max-h-full rounded-3xl bg-[#FAF6EE]/95 backdrop-blur-sm border border-amber-900/18 shadow-[0_24px_60px_-18px_rgba(45,28,16,0.34)] flex flex-col overflow-hidden"
+          style={{ maxWidth: 'min(36rem, max(18rem, calc(46dvh * 1200 / 896)))' }}
+        >
+          {/* Full Uncropped Rectangular Splash Artwork Matching Card Width */}
+          <div className="relative w-full aspect-[1200/896] overflow-hidden shrink-0 bg-[#24160e]">
             {!splashFailed ? (
               <img
                 src={SPLASH_URL}
                 alt="نمای سنتی شهر زواره و تخته بازی دیو و لشکر"
                 referrerPolicy="no-referrer"
                 onError={() => setSplashFailed(true)}
-                className="w-full h-full object-contain"
+                className="w-full h-full block object-cover"
               />
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#214e54] via-[#1b3a3f] to-[#362116] text-amber-100 p-6 text-center">
@@ -137,8 +140,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           </div>
 
           {/* Dedicated Title & App Icon Bar (never overlaps the board artwork) */}
-          <div className="px-3.5 sm:px-5 py-2.5 bg-gradient-to-l from-[#24160e] via-[#341f14] to-[#1a3f3d] border-y border-amber-500/25 flex items-center gap-3 shrink-0">
-            <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden border border-amber-300/75 shadow-lg bg-[#24160e] shrink-0">
+          <div className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-gradient-to-l from-[#24160e] via-[#341f14] to-[#1a3f3d] border-y border-amber-500/25 flex items-center gap-3 shrink-0">
+            <div className="relative w-11 h-11 sm:w-13 sm:h-13 rounded-2xl overflow-hidden border border-amber-300/75 shadow-lg bg-[#24160e] shrink-0">
               {!logoFailed ? (
                 <img
                   src={LOGO_URL}
@@ -148,13 +151,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-amber-300">
-                  <Shield className="w-7 h-7" />
+                  <Shield className="w-6 h-6" />
                 </div>
               )}
             </div>
 
             <div className="text-white min-w-0 flex-1">
-              <h1 className="font-display-fa text-2xl sm:text-3xl font-bold leading-tight text-amber-50 truncate">
+              <h1 className="font-display-fa text-xl sm:text-3xl font-bold leading-tight text-amber-50 truncate">
                 دیو و لشکر
               </h1>
               <p className="text-[11px] sm:text-xs text-amber-100/90 truncate">
@@ -164,7 +167,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           </div>
 
           {/* Startup Actions */}
-          <div className="p-3 sm:p-4 space-y-2 sm:space-y-2.5 min-w-0">
+          <div className="p-3 sm:p-4 space-y-2 min-w-0">
             <div className="hidden sm:block">
               <IwanArchOrnament />
             </div>
@@ -311,10 +314,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     <Bot className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="font-bold text-sm sm:text-base text-stone-900 truncate">
+                    <div className="font-bold text-sm sm:text-base text-stone-900">
                       بازی تک‌نفره (مقابل هوش مصنوعی)
                     </div>
-                    <div className="mt-0.5 text-[11px] sm:text-xs text-stone-600 truncate">
+                    <div className="mt-0.5 text-[11px] sm:text-xs leading-4 text-stone-600">
                       انتخاب تیم لشکر یا دیو در سه سطح آسان، متوسط و سخت
                     </div>
                   </div>
@@ -337,10 +340,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     <Users className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="font-bold text-sm sm:text-base text-stone-900 truncate">
+                    <div className="font-bold text-sm sm:text-base text-stone-900">
                       بازی دونفره (روی یک سیستم)
                     </div>
-                    <div className="mt-0.5 text-[11px] sm:text-xs text-stone-600 truncate">
+                    <div className="mt-0.5 text-[11px] sm:text-xs leading-4 text-stone-600">
                       رقابت نوبتی دو بازیکن با نام و نقش دلخواه
                     </div>
                   </div>
@@ -363,10 +366,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     <Layers className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="font-bold text-sm sm:text-base text-stone-900 truncate">
+                    <div className="font-bold text-sm sm:text-base text-stone-900">
                       بازی مرحله‌ای (۵۰ معمای محاصره)
                     </div>
-                    <div className="mt-0.5 text-[11px] sm:text-xs text-stone-600 truncate">
+                    <div className="mt-0.5 text-[11px] sm:text-xs leading-4 text-stone-600">
                       ۵۰ مرحله از آسان تا استادانه در ۵ دسته ۱۰تایی
                     </div>
                   </div>
@@ -577,8 +580,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="font-bold text-sm sm:text-base text-stone-900 truncate">{item.title}</div>
-                      <div className="mt-0.5 text-[11px] sm:text-xs text-stone-600 truncate">{item.desc}</div>
+                      <div className="font-bold text-sm sm:text-base text-stone-900">{item.title}</div>
+                      <div className="mt-0.5 text-[11px] sm:text-xs leading-4 text-stone-600">{item.desc}</div>
                     </div>
                     <span
                       className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${

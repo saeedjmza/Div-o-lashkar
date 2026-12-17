@@ -87,7 +87,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     <div
       className="relative mx-auto select-none w-full"
       style={{
-        maxWidth: 'min(100%, 520px, max(210px, calc(100dvh - 265px)))',
+        maxWidth: 'min(100%, 520px, max(205px, calc(100dvh - 280px)))',
       }}
     >
       {/* Carved wooden frame with brass inlay */}
@@ -430,8 +430,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
       {/* Subtle Axis / Orientation Caption */}
       {isStageMode ? (
-        <div className="mt-1.5 flex items-center justify-center px-2 text-[11px] sm:text-xs text-stone-600 text-center min-w-0">
-          <span className="truncate">مهره لشکر را انتخاب کرده و راه حرکت و پرش هر ۳ دیو را ببندید</span>
+        <div className="mt-1 flex items-center justify-center px-2 text-[11px] sm:text-xs text-stone-600 text-center leading-4 min-w-0">
+          <span>مهره لشکر را انتخاب کرده و راه حرکت و پرش هر ۳ دیو را ببندید</span>
         </div>
       ) : (
         <div className="mt-1.5 flex items-center justify-between gap-2 px-2 text-[11px] sm:text-xs text-stone-600">
