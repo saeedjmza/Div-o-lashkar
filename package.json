@@ -15,8 +15,9 @@
     "android:open": "npx cap open android"
   },
   "dependencies": {
-    "@capacitor/cli": "^9.2.0",
-    "@capacitor/core": "^9.2.0",
+    "@capacitor/android": "7",
+    "@capacitor/cli": "7",
+    "@capacitor/core": "7",
     "@fontsource/amiri": "^5.3.1",
     "@fontsource/vazirmatn": "^5.3.1",
     "@google/genai": "^2.4.0",

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#185c56" />
+      <stop offset="100%" stop-color="#24160e" />
+    </radialGradient>
+    <linearGradient id="wood" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7c4a2d" />
+      <stop offset="50%" stop-color="#4e2b18" />
+      <stop offset="100%" stop-color="#2d170c" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#b45309" />
+    </linearGradient>
+    <linearGradient id="divRed" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#dc2626" />
+      <stop offset="100%" stop-color="#7f1d1d" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="206" fill="url(#wood)" stroke="#d9a04e" stroke-width="10" />
+  <circle cx="256" cy="256" r="176" fill="#0f766e" stroke="#e5b869" stroke-width="5" />
+  <g stroke="#134e4a" stroke-width="2.5" opacity="0.45" fill="none">
+    <circle cx="256" cy="256" r="144" />
+    <path d="M 256 86 L 296 168 L 386 180 L 320 244 L 336 334 L 256 290 L 176 334 L 192 244 L 126 180 L 216 168 Z" />
+  </g>
+  <!-- Golden Lashkar Soldier -->
+  <g fill="url(#gold)" stroke="#451a03" stroke-width="5" stroke-linejoin="round">
+    <path d="M 185 154 L 210 182 L 210 218 L 160 218 L 160 182 Z" />
+    <path d="M 152 224 L 218 224 L 228 296 L 204 296 L 198 354 L 172 354 L 166 296 L 142 296 Z" />
+  </g>
+  <!-- Crimson Horned Div -->
+  <g fill="url(#divRed)" stroke="#450a0a" stroke-width="5" stroke-linejoin="round">
+    <path d="M 278 164 C 272 140 288 128 294 146 C 304 144 316 144 326 146 C 332 128 348 140 342 164 C 350 180 344 202 310 210 C 276 202 270 180 278 164 Z" />
+    <path d="M 270 218 L 350 218 L 366 286 L 338 292 L 334 354 L 286 354 L 282 292 L 254 286 Z" />
+  </g>
+</svg>
