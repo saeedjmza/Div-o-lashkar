@@ -11,6 +11,26 @@
 
 ---
 
+## تصاویر محیط بازی
+
+### نمای دسکتاپ (بازی مقابل هوش مصنوعی)
+![نمای دسکتاپ بازی دیو و لشکر](docs/screenshots/05-gameplay-desktop.png)
+
+### نمای موبایل و اندروید
+| صفحه آغازین | انتخاب حالت بازی |
+| :---: | :---: |
+| <img src="docs/screenshots/01-splash-mobile.png" alt="صفحه آغازین دیو و لشکر" width="260" /> | <img src="docs/screenshots/02-mode-select-mobile.png" alt="انتخاب حالت بازی" width="260" /> |
+
+| فهرست ۵۰ مرحله | معمای مرحله‌ای |
+| :---: | :---: |
+| <img src="docs/screenshots/03-stages-mobile.png" alt="بازی مرحله‌ای ۵۰ مرحله" width="260" /> | <img src="docs/screenshots/04-stage-puzzle-mobile.png" alt="تخته بازی مرحله اول" width="260" /> |
+
+| جریان بازی و پرش دیو | راهنمای قوانین |
+| :---: | :---: |
+| <img src="docs/screenshots/06-gameplay-mobile.png" alt="نمای موبایل جریان بازی" width="260" /> | <img src="docs/screenshots/07-rules-mobile.png" alt="راهنمای بازی دیو و لشکر" width="260" /> |
+
+---
+
 ## اجرای نسخه وب و آفلاین (PWA)
 
 ```bash
