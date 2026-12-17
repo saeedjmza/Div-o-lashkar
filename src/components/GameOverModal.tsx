@@ -1,0 +1,283 @@
+import React from 'react';
+import {
+  ArrowLeft,
+  Flame,
+  Home,
+  Layers,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  Star,
+  Trophy,
+} from 'lucide-react';
+import { countRemainingLashkar, toPersianNumber } from '../game/engine';
+import { StageDefinition } from '../game/stages';
+import { GameMode, GameState } from '../game/types';
+
+interface GameOverModalProps {
+  mode: GameMode;
+  gameState: GameState;
+  lashkarName: string;
+  divName: string;
+  activeStage: StageDefinition | null;
+  stageMovesUsed: number;
+  stageFailedByMoveLimit: boolean;
+  isNewRecord: boolean;
+  stageStars: 1 | 2 | 3 | null;
+  onRestart: () => void;
+  onNextStage: () => void;
+  onOpenStageList: () => void;
+  onOpenLeaderboard: () => void;
+  onBackToMenu: () => void;
+}
+
+export const GameOverModal: React.FC<GameOverModalProps> = ({
+  mode,
+  gameState,
+  lashkarName,
+  divName,
+  activeStage,
+  stageMovesUsed,
+  stageFailedByMoveLimit,
+  isNewRecord,
+  stageStars,
+  onRestart,
+  onNextStage,
+  onOpenStageList,
+  onOpenLeaderboard,
+  onBackToMenu,
+}) => {
+  const isOpen = Boolean(gameState.winner) || (mode === 'stages' && stageFailedByMoveLimit);
+  if (!isOpen) return null;
+
+  const remaining = countRemainingLashkar(gameState.board);
+
+  // Stage Mode UI
+  if (mode === 'stages' && activeStage) {
+    const isStageWin = gameState.winner === 'lashkar';
+    const hasNextStage = activeStage.id < 50;
+
+    const failText =
+      gameState.winReason === 'lashkar_depleted'
+        ? `تعداد مهره‌های لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره) و دیوها پیروز شدند.`
+        : gameState.winReason === 'lashkar_blocked'
+        ? 'حرکت مجازی برای مهره‌های لشکر باقی نماند.'
+        : `تعداد حرکات مجاز (${toPersianNumber(activeStage.maxMoves)} حرکت) به پایان رسید و دیوها هنوز محاصره نشده‌اند.`;
+
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/55 backdrop-blur-[2px]"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="game-over-title"
+      >
+        <div className="animate-panel-enter w-full max-w-md rounded-3xl bg-[#FAF6EE] border border-stone-900/15 shadow-2xl p-6 sm:p-7 text-center">
+          <div
+            className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-3 ${
+              isStageWin
+                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                : 'bg-red-100 text-red-800 border border-red-300'
+            }`}
+          >
+            {isStageWin ? <Trophy className="w-7 h-7" /> : <Flame className="w-7 h-7" />}
+          </div>
+
+          <div className="text-xs font-bold text-teal-900">
+            مرحله {toPersianNumber(activeStage.id)} · {activeStage.title}
+          </div>
+
+          <h2 id="game-over-title" className="mt-1 font-display-fa text-3xl font-bold text-stone-900">
+            {isStageWin ? 'مرحله حل شد!' : 'محاصره کامل نشد'}
+          </h2>
+
+          {isStageWin && stageStars && (
+            <div className="mt-3 flex items-center justify-center gap-1.5" aria-label={`${stageStars} ستاره`}>
+              {[1, 2, 3].map((idx) => (
+                <Star
+                  key={idx}
+                  className={`w-7 h-7 ${
+                    idx <= stageStars ? 'text-amber-500 fill-amber-400' : 'text-stone-300'
+                  }`}
+                />
+              ))}
+            </div>
+          )}
+
+          {isStageWin && isNewRecord && (
+            <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>رکورد جدید با {toPersianNumber(stageMovesUsed)} حرکت ثبت شد!</span>
+            </div>
+          )}
+
+          <p className="mt-2.5 text-sm leading-6 text-stone-700">
+            {isStageWin
+              ? `هر سه دیو در ${toPersianNumber(stageMovesUsed)} حرکت کاملاً محاصره شدند.`
+              : failText}
+          </p>
+
+          <div className="mt-5 grid grid-cols-3 gap-2 py-3.5 border-y border-stone-900/10 text-xs">
+            <div>
+              <div className="text-stone-500">حرکت‌های شما</div>
+              <div className="mt-1 text-lg font-bold text-teal-900 tabular-nums">
+                {toPersianNumber(stageMovesUsed)}
+              </div>
+            </div>
+            <div>
+              <div className="text-stone-500">رکورد طلایی</div>
+              <div className="mt-1 text-lg font-bold text-amber-900 tabular-nums">
+                {toPersianNumber(activeStage.optimalMoves)}
+              </div>
+            </div>
+            <div>
+              <div className="text-stone-500">سقف مجاز</div>
+              <div className="mt-1 text-lg font-bold text-stone-900 tabular-nums">
+                {toPersianNumber(activeStage.maxMoves)}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-col gap-2.5">
+            {isStageWin && hasNextStage ? (
+              <button
+                type="button"
+                onClick={onNextStage}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-semibold text-sm transition-all cursor-pointer"
+              >
+                <span>مرحله بعدی (مرحله {toPersianNumber(activeStage.id + 1)})</span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRestart}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-semibold text-sm transition-all cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>تلاش مجدد مرحله</span>
+              </button>
+            )}
+
+            {isStageWin && hasNextStage && (
+              <button
+                type="button"
+                onClick={onRestart}
+                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 active:scale-[0.98] text-stone-800 font-semibold text-sm transition-all cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>
+                  {stageMovesUsed > activeStage.optimalMoves
+                    ? 'تکرار برای ثبت حرکت کمتر'
+                    : 'تکرار همین مرحله'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenStageList}
+              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 active:scale-[0.98] text-stone-800 font-semibold text-sm transition-all cursor-pointer"
+            >
+              <Layers className="w-4 h-4" />
+              <span>فهرست ۵۰ مرحله</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Competitive Mode UI (AI or Local 2-Player)
+  const isLashkarWin = gameState.winner === 'lashkar';
+  const winnerName = isLashkarWin ? lashkarName : divName;
+
+  const reasonText =
+    gameState.winReason === 'div_trapped'
+      ? 'هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی برای آن‌ها باقی نماند.'
+      : gameState.winReason === 'lashkar_depleted'
+      ? `تعداد مهره‌های باقی‌مانده لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره) و دیگر امکان محاصره دیوها وجود ندارد.`
+      : 'هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/55 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="game-over-title"
+    >
+      <div className="animate-panel-enter w-full max-w-md rounded-3xl bg-[#FAF6EE] border border-stone-900/15 shadow-2xl p-6 sm:p-7 text-center">
+        <div
+          className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-4 ${
+            isLashkarWin
+              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+              : 'bg-red-100 text-red-800 border border-red-300'
+          }`}
+        >
+          {isLashkarWin ? <Shield className="w-7 h-7" /> : <Flame className="w-7 h-7" />}
+        </div>
+
+        <h2 id="game-over-title" className="font-display-fa text-3xl font-bold text-stone-900">
+          {isLashkarWin ? 'پیروزی لشکر!' : 'پیروزی دیوها!'}
+        </h2>
+        <p className="mt-1 text-sm font-bold text-teal-900">برنده: {winnerName}</p>
+
+        {isNewRecord && (
+          <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold">
+            <Trophy className="w-3.5 h-3.5" />
+            <span>بهترین رکورد جدید این دسته با {toPersianNumber(gameState.moveCount)} حرکت!</span>
+          </div>
+        )}
+
+        <p className="mt-2.5 text-sm leading-6 text-stone-700">{reasonText}</p>
+
+        <div className="mt-5 grid grid-cols-3 gap-2 py-3.5 border-y border-stone-900/10 text-xs">
+          <div>
+            <div className="text-stone-500">لشکر باقی‌مانده</div>
+            <div className="mt-1 text-lg font-bold text-amber-900 tabular-nums">
+              {toPersianNumber(remaining)}
+            </div>
+          </div>
+          <div>
+            <div className="text-stone-500">لشکر زده‌شده</div>
+            <div className="mt-1 text-lg font-bold text-red-800 tabular-nums">
+              {toPersianNumber(gameState.capturedCount)}
+            </div>
+          </div>
+          <div>
+            <div className="text-stone-500">تعداد حرکات</div>
+            <div className="mt-1 text-lg font-bold text-stone-900 tabular-nums">
+              {toPersianNumber(gameState.moveCount)}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-6 flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onRestart}
+            className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-semibold text-sm transition-all cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>شروع مجدد بازی</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-amber-700/25 bg-amber-50 hover:bg-amber-100/80 active:scale-[0.98] text-amber-900 font-semibold text-sm transition-all cursor-pointer"
+          >
+            <Trophy className="w-4 h-4 text-amber-700" />
+            <span>مشاهده جدول امتیازات</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBackToMenu}
+            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 active:scale-[0.98] text-stone-800 font-semibold text-sm transition-all cursor-pointer"
+          >
+            <Home className="w-4 h-4" />
+            <span>بازگشت به منوی تنظیمات</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

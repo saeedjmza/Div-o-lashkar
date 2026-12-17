@@ -1,0 +1,337 @@
+import React, { useMemo, useState } from 'react';
+import { Award, Flame, Medal, Shield, Star, Trophy, X } from 'lucide-react';
+import { getStageSummaryStats, sortCompetitiveRecords } from '../game/records';
+import { STAGE_TIERS, STAGES, StageTierNumber } from '../game/stages';
+import { toPersianNumber } from '../game/engine';
+import { AIDifficulty, RecordsStore } from '../game/types';
+
+interface LeaderboardModalProps {
+  isOpen: boolean;
+  initialTab?: 'stages' | 'competitive';
+  records: RecordsStore;
+  onClose: () => void;
+}
+
+const DIFFICULTY_LABELS: Record<AIDifficulty, string> = {
+  easy: 'آسان',
+  medium: 'متوسط',
+  hard: 'سخت',
+};
+
+export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
+  isOpen,
+  initialTab = 'stages',
+  records,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<'stages' | 'competitive'>(initialTab);
+  const [tierFilter, setTierFilter] = useState<'all' | StageTierNumber>('all');
+  const [compFilter, setCompFilter] = useState<'all' | 'ai_lashkar' | 'ai_div' | 'local'>('all');
+
+  const stageStats = useMemo(() => getStageSummaryStats(records), [records]);
+
+  const solvedStagesList = useMemo(() => {
+    return STAGES.filter((s) => {
+      if (tierFilter !== 'all' && s.tier !== tierFilter) return false;
+      return Boolean(records.stageBest[s.id]);
+    }).map((s) => ({
+      stage: s,
+      record: records.stageBest[s.id],
+    }));
+  }, [records.stageBest, tierFilter]);
+
+  const sortedCompetitive = useMemo(() => {
+    const sorted = sortCompetitiveRecords(records.competitiveRecords);
+    return sorted.filter((r) => {
+      if (compFilter === 'all') return true;
+      if (compFilter === 'local') return r.mode === 'local';
+      if (compFilter === 'ai_lashkar') return r.mode === 'ai' && r.side === 'lashkar';
+      return r.mode === 'ai' && r.side === 'div';
+    });
+  }, [records.competitiveRecords, compFilter]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-stone-950/55 backdrop-blur-[2px] sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="جدول امتیازات و رکوردها"
+      onClick={onClose}
+    >
+      <div
+        className="animate-panel-enter w-full max-w-2xl max-h-[90dvh] rounded-t-3xl sm:rounded-3xl bg-[#FAF6EE] border-t sm:border border-stone-900/15 shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="pt-3 pb-3 px-5 flex flex-col items-center border-b border-stone-900/10 shrink-0">
+          <span className="sm:hidden w-10 h-1.5 rounded-full bg-stone-300 mb-2.5" aria-hidden="true" />
+          <div className="w-full flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Trophy className="w-5 h-5 text-amber-700" />
+              <span className="font-display-fa text-xl sm:text-2xl font-bold text-stone-900">
+                جدول امتیازات و رکوردها
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="بستن"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-stone-600 hover:bg-stone-200/70 active:scale-95 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Primary Tabs */}
+          <div className="mt-3 w-full grid grid-cols-2 p-1 rounded-xl bg-stone-900/6 border border-stone-900/10">
+            <button
+              type="button"
+              onClick={() => setActiveTab('stages')}
+              className={`min-h-[42px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'stages'
+                  ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              رکوردهای بازی مرحله‌ای
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('competitive')}
+              className={`min-h-[42px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'competitive'
+                  ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              برترین رکوردهای رقابتی
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
+          {activeTab === 'stages' ? (
+            <>
+              {/* Stage Summary Stats */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl bg-[#F5EFE4] border border-stone-900/10 p-3 text-center">
+                  <div className="text-[11px] text-stone-500">مراحل حل‌شده</div>
+                  <div className="mt-1 text-lg font-extrabold text-teal-900 tabular-nums">
+                    {toPersianNumber(stageStats.solvedCount)} / ۵۰
+                  </div>
+                </div>
+                <div className="rounded-xl bg-[#F5EFE4] border border-stone-900/10 p-3 text-center">
+                  <div className="text-[11px] text-stone-500">مجموع ستاره‌ها</div>
+                  <div className="mt-1 text-lg font-extrabold text-amber-800 tabular-nums">
+                    {toPersianNumber(stageStats.totalStars)} / ۱۵۰
+                  </div>
+                </div>
+                <div className="rounded-xl bg-[#F5EFE4] border border-stone-900/10 p-3 text-center">
+                  <div className="text-[11px] text-stone-500">مجموع کمترین حرکات</div>
+                  <div className="mt-1 text-lg font-extrabold text-stone-900 tabular-nums">
+                    {toPersianNumber(stageStats.totalBestMoves)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Tier Filter */}
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTierFilter('all')}
+                  className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                    tierFilter === 'all'
+                      ? 'bg-teal-800 text-white border-teal-800'
+                      : 'bg-white/70 text-stone-700 border-stone-900/12 hover:bg-stone-200/50'
+                  }`}
+                >
+                  همه
+                </button>
+                {STAGE_TIERS.map((t) => (
+                  <button
+                    key={t.tier}
+                    type="button"
+                    onClick={() => setTierFilter(t.tier)}
+                    className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                      tierFilter === t.tier
+                        ? 'bg-teal-800 text-white border-teal-800'
+                        : 'bg-white/70 text-stone-700 border-stone-900/12 hover:bg-stone-200/50'
+                    }`}
+                  >
+                    دسته {toPersianNumber(t.tier)}
+                  </button>
+                ))}
+              </div>
+
+              {/* Solved Stage Records List */}
+              {solvedStagesList.length === 0 ? (
+                <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-6 text-center space-y-2">
+                  <Award className="w-8 h-8 text-amber-700 mx-auto" />
+                  <p className="text-sm font-semibold text-stone-800">
+                    هنوز مرحله‌ای در این بخش ثبت نشده است.
+                  </p>
+                  <p className="text-xs text-stone-600">
+                    با حل مراحل از منوی بازی مرحله‌ای، کمترین تعداد حرکات شما برای هر مرحله در اینجا ثبت می‌شود.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {solvedStagesList.map(({ stage, record }) => (
+                    <div
+                      key={stage.id}
+                      className="rounded-xl bg-white/80 border border-stone-900/10 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-teal-900 tabular-nums shrink-0">
+                            مرحله {toPersianNumber(stage.id)}
+                          </span>
+                          <span className="text-sm font-bold text-stone-900 truncate">
+                            {stage.title}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-stone-500">
+                          ثبت‌شده توسط {record.playerName} · هدف طلایی: {toPersianNumber(stage.optimalMoves)} حرکت
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="flex items-center gap-0.5">
+                          {[1, 2, 3].map((idx) => (
+                            <Star
+                              key={idx}
+                              className={`w-3.5 h-3.5 ${
+                                idx <= record.stars
+                                  ? 'text-amber-500 fill-amber-400'
+                                  : 'text-stone-300'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <div className="text-left">
+                          <div className="text-sm font-extrabold text-teal-900 tabular-nums">
+                            {toPersianNumber(record.bestMoves)} حرکت
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-stone-600">
+                رتبه‌بندی بر اساس <strong>کمترین تعداد حرکت کل بازی</strong> تا رسیدن به پیروزی مرتب شده است.
+              </p>
+
+              {/* Competitive Filter */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'همه رکوردها' },
+                    { id: 'ai_lashkar', label: 'تک‌نفره · لشکر' },
+                    { id: 'ai_div', label: 'تک‌نفره · دیو' },
+                    { id: 'local', label: 'دونفره' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setCompFilter(item.id)}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                      compFilter === item.id
+                        ? 'bg-teal-800 text-white border-teal-800'
+                        : 'bg-white/70 text-stone-700 border-stone-900/12 hover:bg-stone-200/50'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {sortedCompetitive.length === 0 ? (
+                <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-6 text-center space-y-2">
+                  <Trophy className="w-8 h-8 text-amber-700 mx-auto" />
+                  <p className="text-sm font-semibold text-stone-800">
+                    هنوز رکورد رقابتی در این بخش ثبت نشده است.
+                  </p>
+                  <p className="text-xs text-stone-600">
+                    یک دست بازی تک‌نفره یا دونفره را به پایان برسانید تا رکورد برنده در جدول ثبت شود.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {sortedCompetitive.map((rec, idx) => (
+                    <div
+                      key={rec.id}
+                      className="rounded-xl bg-white/80 border border-stone-900/10 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 tabular-nums ${
+                            idx === 0
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : idx === 1
+                              ? 'bg-stone-200 text-stone-700'
+                              : idx === 2
+                              ? 'bg-orange-100 text-orange-800'
+                              : 'bg-stone-100 text-stone-600'
+                          }`}
+                        >
+                          {idx < 3 ? <Medal className="w-4 h-4" /> : toPersianNumber(idx + 1)}
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            {rec.side === 'lashkar' ? (
+                              <Shield className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                            ) : (
+                              <Flame className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                            )}
+                            <span className="text-sm font-bold text-stone-900 truncate">
+                              {rec.playerName}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-stone-500">
+                            {rec.side === 'lashkar' ? 'لشکر' : 'دیو'} ·{' '}
+                            {rec.mode === 'ai'
+                              ? `مقابل هوش مصنوعی (${DIFFICULTY_LABELS[rec.difficulty ?? 'medium']})`
+                              : 'بازی دونفره'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-left shrink-0 tabular-nums">
+                        <div className="text-sm font-extrabold text-teal-900">
+                          {toPersianNumber(rec.moves)} حرکت
+                        </div>
+                        <div className="text-[11px] text-stone-500">
+                          مانده: {toPersianNumber(rec.lashkarRemaining)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="p-4 pt-2.5 border-t border-stone-900/10 bg-[#FAF6EE] shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full min-h-[48px] rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-semibold text-sm transition-all cursor-pointer"
+          >
+            بستن
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

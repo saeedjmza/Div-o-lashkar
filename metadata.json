@@ -1,0 +1,6 @@
+{
+  "name": "دیو و لشکر",
+  "description": "بازی فکری و سنتی شهر زواره؛ نبرد استراتژیک ۲۵ مهره لشکر برای محاصره ۳ دیو",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1225 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  ChevronDown,
+  Flame,
+  Home,
+  Landmark,
+  Layers,
+  Lightbulb,
+  Menu,
+  RotateCcw,
+  Shield,
+  Trophy,
+  Undo2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { AboutZavarehPanel } from './components/AboutZavarehPanel';
+import { ConfirmActionModal } from './components/ConfirmActionModal';
+import { GameBoard } from './components/GameBoard';
+import { GameOverModal } from './components/GameOverModal';
+import { LeaderboardModal } from './components/LeaderboardModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { RulesPanel } from './components/RulesPanel';
+import { SetupStep, SetupWizard } from './components/SetupWizard';
+import { StageSelectView } from './components/StageSelectView';
+import { ZavarehBackdrop } from './components/ZavarehBackdrop';
+import {
+  applyMove,
+  chooseAIMove,
+  chooseStageDivMove,
+  countRemainingLashkar,
+  createInitialGameState,
+  createStageGameState,
+  getAllLegalMoves,
+  getLegalMovesForCell,
+  sameCoord,
+  toPersianNumber,
+} from './game/engine';
+import { loadRecords, saveCompetitiveWin, saveStageWin } from './game/records';
+import { playCaptureSound, playMoveSound, playWinSound } from './game/sound';
+import { getStageById, StageDefinition } from './game/stages';
+import {
+  AIDifficulty,
+  Coord,
+  GameMode,
+  GameState,
+  INITIAL_LASHKAR_COUNT,
+  Move,
+  PlayerSide,
+  RecordsStore,
+} from './game/types';
+
+const LOGO_URL = '/pwa-192x192.png';
+
+const DIFFICULTY_LABELS: Record<AIDifficulty, string> = {
+  easy: 'آسان',
+  medium: 'متوسط',
+  hard: 'سخت',
+};
+
+function describeDirection(from: Coord, to: Coord): string {
+  const dr = to.row - from.row;
+  const dc = to.col - from.col;
+  const vert = dr < 0 ? 'بالا' : dr > 0 ? 'پایین' : '';
+  const horiz = dc < 0 ? 'چپ' : dc > 0 ? 'راست' : '';
+  if (vert && horiz) return `${vert} و ${horiz}`;
+  return vert || horiz || '';
+}
+
+const STORAGE_KEY = 'div_lashkar_prefs_v1';
+
+interface SavedPrefs {
+  player1Name?: string;
+  player2Name?: string;
+  difficulty?: AIDifficulty;
+  soundEnabled?: boolean;
+}
+
+function loadPrefs(): SavedPrefs {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as SavedPrefs;
+  } catch {
+    return {};
+  }
+}
+
+export default function App() {
+  const initialPrefs = useMemo(() => loadPrefs(), []);
+
+  const [screen, setScreen] = useState<'setup' | 'stage-select' | 'playing'>('setup');
+  const [setupStep, setSetupStep] = useState<SetupStep>('splash');
+
+  const [mode, setMode] = useState<GameMode>('ai');
+  const [humanSide, setHumanSide] = useState<PlayerSide>('lashkar');
+  const [difficulty, setDifficulty] = useState<AIDifficulty>(initialPrefs.difficulty ?? 'medium');
+  const [player1Name, setPlayer1Name] = useState<string>(initialPrefs.player1Name ?? '');
+  const [player2Name, setPlayer2Name] = useState<string>(initialPrefs.player2Name ?? '');
+  const [player1Side, setPlayer1Side] = useState<PlayerSide>('lashkar');
+
+  const [records, setRecords] = useState<RecordsStore>(() => loadRecords());
+  const [activeStage, setActiveStage] = useState<StageDefinition | null>(null);
+  const [showStageHint, setShowStageHint] = useState<boolean>(false);
+  const [lastWinMeta, setLastWinMeta] = useState<{
+    isNewRecord: boolean;
+    stars: 1 | 2 | 3 | null;
+  }>({ isNewRecord: false, stars: null });
+
+  const [gameState, setGameState] = useState<GameState>(() => createInitialGameState());
+  const [history, setHistory] = useState<GameState[]>([]);
+  const [selected, setSelected] = useState<Coord | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(initialPrefs.soundEnabled ?? true);
+  const [isAIThinking, setIsAIThinking] = useState<boolean>(false);
+
+  const [isDropdownOpen, setIsDropdownOpen] = useState<boolean>(false);
+  const [activeInfoDialog, setActiveInfoDialog] = useState<'rules' | 'zavareh' | null>(null);
+  const [leaderboardState, setLeaderboardState] = useState<{
+    open: boolean;
+    tab: 'stages' | 'competitive';
+  }>({ open: false, tab: 'stages' });
+  const [pendingConfirmAction, setPendingConfirmAction] = useState<
+    'restart' | 'home' | 'menu' | 'stages' | null
+  >(null);
+  const [sidebarTab, setSidebarTab] = useState<'rules' | 'zavareh'>('rules');
+  const [logoFailed, setLogoFailed] = useState<boolean>(false);
+
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ player1Name, player2Name, difficulty, soundEnabled })
+      );
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+  }, [player1Name, player2Name, difficulty, soundEnabled]);
+
+  const stageMovesUsed = useMemo(() => {
+    if (mode !== 'stages') return 0;
+    return Math.ceil(gameState.moveCount / 2);
+  }, [mode, gameState.moveCount]);
+
+  const stageFailedByMoveLimit = useMemo(() => {
+    if (mode !== 'stages' || !activeStage) return false;
+    if (gameState.winner === 'lashkar') return false;
+    if (gameState.winner === 'div') return true;
+    return gameState.turn === 'div' && stageMovesUsed >= activeStage.maxMoves;
+  }, [mode, activeStage, gameState.winner, gameState.turn, stageMovesUsed]);
+
+  const aiSide: PlayerSide =
+    mode === 'stages' ? 'div' : humanSide === 'lashkar' ? 'div' : 'lashkar';
+
+  const isAITurn =
+    screen === 'playing' &&
+    !gameState.winner &&
+    !stageFailedByMoveLimit &&
+    ((mode === 'ai' && gameState.turn === aiSide) ||
+      (mode === 'stages' && gameState.turn === 'div'));
+
+  const lashkarName = useMemo(() => {
+    if (mode === 'stages') return player1Name.trim() || 'شما';
+    if (mode === 'ai') {
+      if (humanSide === 'lashkar') return player1Name.trim() || 'شما';
+      return `هوش مصنوعی (${DIFFICULTY_LABELS[difficulty]})`;
+    }
+    const p1 = player1Name.trim() || 'بازیکن اول';
+    const p2 = player2Name.trim() || 'بازیکن دوم';
+    return player1Side === 'lashkar' ? p1 : p2;
+  }, [mode, humanSide, difficulty, player1Name, player2Name, player1Side]);
+
+  const divName = useMemo(() => {
+    if (mode === 'stages') return 'مدافع مرحله';
+    if (mode === 'ai') {
+      if (humanSide === 'div') return player1Name.trim() || 'شما';
+      return `هوش مصنوعی (${DIFFICULTY_LABELS[difficulty]})`;
+    }
+    const p1 = player1Name.trim() || 'بازیکن اول';
+    const p2 = player2Name.trim() || 'بازیکن دوم';
+    return player1Side === 'div' ? p1 : p2;
+  }, [mode, humanSide, difficulty, player1Name, player2Name, player1Side]);
+
+  const remainingLashkar = useMemo(
+    () => countRemainingLashkar(gameState.board),
+    [gameState.board]
+  );
+
+  const startingLashkarCount = useMemo(() => {
+    if (mode === 'stages' && activeStage) return activeStage.lashkars.length;
+    return INITIAL_LASHKAR_COUNT;
+  }, [mode, activeStage]);
+
+  const legalMovesFromSelected = useMemo<Move[]>(() => {
+    if (!selected || gameState.winner || stageFailedByMoveLimit || isAITurn) return [];
+    return getLegalMovesForCell(gameState.board, gameState.turn, selected);
+  }, [selected, gameState.board, gameState.turn, gameState.winner, stageFailedByMoveLimit, isAITurn]);
+
+  // Close dropdown or modals on outside click / Escape key
+  useEffect(() => {
+    if (!isDropdownOpen && !activeInfoDialog && !leaderboardState.open) return;
+
+    const handleClickOutside = (event: MouseEvent | TouchEvent) => {
+      if (isDropdownOpen && dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setIsDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDropdownOpen(false);
+        setActiveInfoDialog(null);
+        setLeaderboardState((prev) => ({ ...prev, open: false }));
+        setPendingConfirmAction(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDropdownOpen, activeInfoDialog, leaderboardState.open]);
+
+  const executeMove = useCallback(
+    (move: Move) => {
+      setHistory((prev) => [...prev, gameState]);
+      const nextState = applyMove(gameState, move);
+      setGameState(nextState);
+      setSelected(null);
+
+      // Record completion & best scores automatically when a game/stage concludes
+      if (mode === 'stages' && activeStage && nextState.winner === 'lashkar') {
+        const movesUsed = Math.ceil(nextState.moveCount / 2);
+        setRecords((prevRecords) => {
+          const result = saveStageWin(prevRecords, activeStage, movesUsed, player1Name);
+          setLastWinMeta({ isNewRecord: result.isNewBest, stars: result.stars });
+          return result.store;
+        });
+        playWinSound(soundEnabled);
+        return;
+      }
+
+      if ((mode === 'ai' || mode === 'local') && nextState.winner) {
+        const shouldRecordHuman = mode === 'local' || nextState.winner === humanSide;
+        if (shouldRecordHuman) {
+          const winnerName =
+            nextState.winner === 'lashkar' ? lashkarName : divName;
+          const remaining = countRemainingLashkar(nextState.board);
+          setRecords((prevRecords) => {
+            const result = saveCompetitiveWin(prevRecords, {
+              playerName: winnerName,
+              mode,
+              side: nextState.winner!,
+              difficulty: mode === 'ai' ? difficulty : undefined,
+              moves: nextState.moveCount,
+              lashkarRemaining: remaining,
+              capturedCount: nextState.capturedCount,
+            });
+            setLastWinMeta({ isNewRecord: result.isTopRecord, stars: null });
+            return result.store;
+          });
+        } else {
+          setLastWinMeta({ isNewRecord: false, stars: null });
+        }
+        playWinSound(soundEnabled);
+        return;
+      }
+
+      if (mode === 'stages' && activeStage && nextState.winner === 'div') {
+        playWinSound(soundEnabled);
+      } else if (move.capturedAt) {
+        playCaptureSound(soundEnabled);
+      } else {
+        playMoveSound(soundEnabled);
+      }
+    },
+    [gameState, mode, activeStage, player1Name, humanSide, lashkarName, divName, difficulty, soundEnabled]
+  );
+
+  // Trigger AI turn (competitive AI or defending Stage Div AI)
+  useEffect(() => {
+    if (!isAITurn) {
+      setIsAIThinking(false);
+      return;
+    }
+
+    setIsAIThinking(true);
+    const delay = mode === 'stages' ? 420 : 560;
+    const timer = window.setTimeout(() => {
+      const aiMove =
+        mode === 'stages' && activeStage
+          ? chooseStageDivMove(gameState, Math.max(0, activeStage.maxMoves - stageMovesUsed))
+          : chooseAIMove(gameState, aiSide, difficulty, history);
+      if (aiMove) {
+        executeMove(aiMove);
+      }
+      setIsAIThinking(false);
+    }, delay);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isAITurn, mode, activeStage, stageMovesUsed, gameState, history, aiSide, difficulty, executeMove]);
+
+  const handleStartMatch = useCallback(() => {
+    setActiveStage(null);
+    setShowStageHint(false);
+    setLastWinMeta({ isNewRecord: false, stars: null });
+    setGameState(createInitialGameState());
+    setHistory([]);
+    setSelected(null);
+    setIsAIThinking(false);
+    setIsDropdownOpen(false);
+    setScreen('playing');
+  }, []);
+
+  const handleStartStage = useCallback((stage: StageDefinition) => {
+    setMode('stages');
+    setActiveStage(stage);
+    setShowStageHint(false);
+    setLastWinMeta({ isNewRecord: false, stars: null });
+    setGameState(createStageGameState(stage));
+    setHistory([]);
+    setSelected(null);
+    setIsAIThinking(false);
+    setIsDropdownOpen(false);
+    setScreen('playing');
+  }, []);
+
+  const handleRestart = useCallback(() => {
+    setLastWinMeta({ isNewRecord: false, stars: null });
+    if (mode === 'stages' && activeStage) {
+      setGameState(createStageGameState(activeStage));
+    } else {
+      setGameState(createInitialGameState());
+    }
+    setHistory([]);
+    setSelected(null);
+    setIsAIThinking(false);
+    setIsDropdownOpen(false);
+  }, [mode, activeStage]);
+
+  const handleNextStage = useCallback(() => {
+    if (!activeStage || activeStage.id >= 50) return;
+    const next = getStageById(activeStage.id + 1);
+    if (next) {
+      handleStartStage(next);
+    }
+  }, [activeStage, handleStartStage]);
+
+  const handleOpenStageList = useCallback(() => {
+    setIsDropdownOpen(false);
+    setIsAIThinking(false);
+    setSelected(null);
+    setMode('stages');
+    setScreen('stage-select');
+  }, []);
+
+  const handleBackToMenu = useCallback(() => {
+    setIsDropdownOpen(false);
+    setIsAIThinking(false);
+    setSelected(null);
+    setSetupStep('mode');
+    setScreen('setup');
+  }, []);
+
+  const handleBackToHome = useCallback(() => {
+    setIsDropdownOpen(false);
+    setIsAIThinking(false);
+    setSelected(null);
+    setSetupStep('splash');
+    setScreen('setup');
+  }, []);
+
+  const requestGuardedAction = useCallback(
+    (action: 'restart' | 'home' | 'menu' | 'stages') => {
+      setIsDropdownOpen(false);
+      // If match already concluded, execute immediately; otherwise show warning confirmation
+      if (gameState.winner || stageFailedByMoveLimit) {
+        if (action === 'restart') handleRestart();
+        else if (action === 'home') handleBackToHome();
+        else if (action === 'stages') handleOpenStageList();
+        else handleBackToMenu();
+        return;
+      }
+      setPendingConfirmAction(action);
+    },
+    [
+      gameState.winner,
+      stageFailedByMoveLimit,
+      handleRestart,
+      handleBackToHome,
+      handleOpenStageList,
+      handleBackToMenu,
+    ]
+  );
+
+  const handleConfirmPendingAction = useCallback(() => {
+    const action = pendingConfirmAction;
+    setPendingConfirmAction(null);
+    if (!action) return;
+    if (action === 'restart') handleRestart();
+    else if (action === 'home') handleBackToHome();
+    else if (action === 'stages') handleOpenStageList();
+    else handleBackToMenu();
+  }, [
+    pendingConfirmAction,
+    handleRestart,
+    handleBackToHome,
+    handleOpenStageList,
+    handleBackToMenu,
+  ]);
+
+  const handleUndo = () => {
+    if (history.length === 0 || isAIThinking) return;
+
+    if (mode === 'ai' || mode === 'stages') {
+      const targetSide: PlayerSide = mode === 'stages' ? 'lashkar' : humanSide;
+      let targetIdx = history.length - 1;
+      while (targetIdx > 0 && history[targetIdx].turn !== targetSide) {
+        targetIdx -= 1;
+      }
+      if (history[targetIdx].turn === targetSide) {
+        setGameState(history[targetIdx]);
+        setHistory(history.slice(0, targetIdx));
+        setSelected(null);
+      }
+      return;
+    }
+
+    const prev = history[history.length - 1];
+    setGameState(prev);
+    setHistory(history.slice(0, -1));
+    setSelected(null);
+  };
+
+  const handleSelectCell = (coord: Coord) => {
+    if (gameState.winner || stageFailedByMoveLimit || isAITurn) return;
+
+    if (selected) {
+      const targetMove = legalMovesFromSelected.find((m) => sameCoord(m.to, coord));
+      if (targetMove) {
+        executeMove(targetMove);
+        return;
+      }
+      if (sameCoord(selected, coord)) {
+        setSelected(null);
+        return;
+      }
+    }
+
+    const cell = gameState.board[coord.row][coord.col];
+    const belongsToCurrentTurn =
+      (gameState.turn === 'lashkar' && cell.lashkar > 0) ||
+      (gameState.turn === 'div' && cell.div);
+
+    if (belongsToCurrentTurn) {
+      setSelected(coord);
+    } else {
+      setSelected(null);
+    }
+  };
+
+  const lastMoveSummary = useMemo(() => {
+    const m = gameState.lastMove;
+    if (!m) return null;
+    const actor = m.side === 'lashkar' ? `لشکر (${lashkarName})` : `دیو (${divName})`;
+    const dir = describeDirection(m.from, m.to);
+    const fromLabel = `(${toPersianNumber(m.from.row + 1)}،${toPersianNumber(m.from.col + 1)})`;
+    const toLabel = `(${toPersianNumber(m.to.row + 1)}،${toPersianNumber(m.to.col + 1)})`;
+    if (m.capturedAt) {
+      return `آخرین حرکت: ${actor} به سمت ${dir} پرید، یک مهره زد و از ${fromLabel} به ${toLabel} رفت.`;
+    }
+    return `آخرین حرکت: ${actor} به سمت ${dir} از ${fromLabel} به ${toLabel} جابه‌جا شد.`;
+  }, [gameState.lastMove, lashkarName, divName]);
+
+  const helperMessage = useMemo(() => {
+    if (stageFailedByMoveLimit) {
+      return 'حرکات مجاز این مرحله تمام شد؛ دوباره تلاش کنید.';
+    }
+    if (gameState.winner) {
+      return gameState.winner === 'lashkar'
+        ? `بازی به پایان رسید — ${lashkarName} دیوها را محاصره کرد.`
+        : `بازی به پایان رسید — ${divName} پیروز میدان شد.`;
+    }
+    if (isAITurn || isAIThinking) {
+      return `${aiSide === 'div' ? divName : lashkarName} در حال بررسی حرکت...`;
+    }
+    if (selected) {
+      const hasCaptures = legalMovesFromSelected.some((m) => Boolean(m.capturedAt));
+      if (legalMovesFromSelected.length === 0) {
+        return 'این مهره حرکت مجازی ندارد؛ مهره دیگری را لمس کنید.';
+      }
+      if (gameState.turn === 'div' && hasCaptures) {
+        return 'نقاط سبزرنگ برای حرکت و نقاط خط‌چین قرمز برای پرش و زدن لشکر هستند.';
+      }
+      return 'روی یکی از نقاط مشخص‌شده ضربه بزنید.';
+    }
+    if (mode === 'stages' && activeStage) {
+      const left = Math.max(0, activeStage.maxMoves - stageMovesUsed);
+      return `حرکت لشکر را انتخاب کنید (${toPersianNumber(left)} حرکت باقی‌مانده از سقف ${toPersianNumber(activeStage.maxMoves)}).`;
+    }
+    const totalAvailable = getAllLegalMoves(gameState.board, gameState.turn).length;
+    if (gameState.turn === 'lashkar') {
+      return `نوبت ${lashkarName}: یک مهره لشکر را انتخاب کنید (${toPersianNumber(totalAvailable)} حرکت مجاز).`;
+    }
+    return `نوبت ${divName}: یکی از دیوها را انتخاب کنید (${toPersianNumber(totalAvailable)} حرکت مجاز).`;
+  }, [
+    stageFailedByMoveLimit,
+    gameState.winner,
+    gameState.turn,
+    gameState.board,
+    isAITurn,
+    isAIThinking,
+    aiSide,
+    lashkarName,
+    divName,
+    selected,
+    legalMovesFromSelected,
+    mode,
+    activeStage,
+    stageMovesUsed,
+  ]);
+
+  const canUndo =
+    history.length > 0 &&
+    !isAIThinking &&
+    (mode === 'local' ||
+      history.some((s) => s.turn === (mode === 'stages' ? 'lashkar' : humanSide)));
+
+  const infoDialogModal = activeInfoDialog && (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-stone-950/55 backdrop-blur-[2px] sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={activeInfoDialog === 'rules' ? 'راهنمای بازی' : 'درباره زواره'}
+      onClick={() => setActiveInfoDialog(null)}
+    >
+      <div
+        className="animate-panel-enter w-full max-w-xl max-h-[88dvh] rounded-t-3xl sm:rounded-3xl bg-[#FAF6EE] border-t sm:border border-stone-900/15 shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="pt-3 pb-2.5 px-5 flex flex-col items-center border-b border-stone-900/10 shrink-0">
+          <span className="sm:hidden w-10 h-1.5 rounded-full bg-stone-300 mb-2.5" aria-hidden="true" />
+          <div className="w-full flex items-center justify-between">
+            <span className="font-display-fa text-xl font-bold text-stone-900">
+              {activeInfoDialog === 'rules' ? 'راهنمای بازی دیو و لشکر' : 'درباره شهر تاریخی زواره'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveInfoDialog(null)}
+              aria-label="بستن"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-stone-600 hover:bg-stone-200/70 active:scale-95 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-y-auto p-4">
+          {activeInfoDialog === 'rules' ? <RulesPanel /> : <AboutZavarehPanel />}
+        </div>
+
+        <div className="p-4 pt-2.5 border-t border-stone-900/10 bg-[#FAF6EE] shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveInfoDialog(null)}
+            className="w-full min-h-[48px] rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-semibold text-sm transition-all cursor-pointer"
+          >
+            بستن
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const leaderboardModal = (
+    <LeaderboardModal
+      key={`${leaderboardState.open}-${leaderboardState.tab}`}
+      isOpen={leaderboardState.open}
+      initialTab={leaderboardState.tab}
+      records={records}
+      onClose={() => setLeaderboardState((prev) => ({ ...prev, open: false }))}
+    />
+  );
+
+  const confirmDialogConfig = useMemo(() => {
+    if (!pendingConfirmAction) return null;
+    if (pendingConfirmAction === 'restart') {
+      return {
+        title: mode === 'stages' ? 'شروع مجدد مرحله؟' : 'شروع مجدد بازی؟',
+        message:
+          'آیا مطمئن هستید که می‌خواهید بازی فعلی را از نو شروع کنید؟ حرکات انجام‌شده در این دست پاک خواهند شد.',
+        confirmLabel: 'بله، از نو شروع کن',
+        variant: 'warning' as const,
+      };
+    }
+    if (pendingConfirmAction === 'home') {
+      return {
+        title: 'بازگشت به صفحه اولیه؟',
+        message:
+          'آیا مطمئن هستید که می‌خواهید بازی فعلی را ترک کرده و به صفحه اولیه برگردید؟ پیشرفت این دست ذخیره نخواهد شد.',
+        confirmLabel: 'بله، خروج به صفحه اولیه',
+        variant: 'danger' as const,
+      };
+    }
+    if (pendingConfirmAction === 'stages') {
+      return {
+        title: 'خروج از مرحله فعلی؟',
+        message:
+          'آیا مطمئن هستید که می‌خواهید این مرحله را رها کرده و به فهرست ۵۰ مرحله برگردید؟',
+        confirmLabel: 'بله، بازگشت به مراحل',
+        variant: 'danger' as const,
+      };
+    }
+    return {
+      title: 'خروج از بازی فعلی؟',
+      message:
+        'آیا مطمئن هستید که می‌خواهید بازی فعلی را ترک کرده و به منوی تنظیمات برگردید؟',
+      confirmLabel: 'بله، خروج به منو',
+      variant: 'danger' as const,
+    };
+  }, [pendingConfirmAction, mode]);
+
+  if (screen === 'setup') {
+    return (
+      <>
+        <SetupWizard
+          step={setupStep}
+          mode={mode}
+          humanSide={humanSide}
+          difficulty={difficulty}
+          player1Name={player1Name}
+          player2Name={player2Name}
+          player1Side={player1Side}
+          onStepChange={setSetupStep}
+          onModeChange={setMode}
+          onHumanSideChange={setHumanSide}
+          onDifficultyChange={setDifficulty}
+          onPlayer1NameChange={setPlayer1Name}
+          onPlayer2NameChange={setPlayer2Name}
+          onSwapTwoPlayerSides={() =>
+            setPlayer1Side((prev) => (prev === 'lashkar' ? 'div' : 'lashkar'))
+          }
+          onOpenRules={() => setActiveInfoDialog('rules')}
+          onOpenAboutZavareh={() => setActiveInfoDialog('zavareh')}
+          onOpenLeaderboard={() =>
+            setLeaderboardState({ open: true, tab: 'stages' })
+          }
+          onOpenStages={handleOpenStageList}
+          onStartGame={handleStartMatch}
+        />
+        {infoDialogModal}
+        {leaderboardModal}
+      </>
+    );
+  }
+
+  if (screen === 'stage-select') {
+    return (
+      <>
+        <StageSelectView
+          records={records}
+          playerName={player1Name}
+          onPlayerNameChange={setPlayer1Name}
+          onSelectStage={handleStartStage}
+          onBack={() => {
+            setSetupStep('mode');
+            setScreen('setup');
+          }}
+          onOpenLeaderboard={() =>
+            setLeaderboardState({ open: true, tab: 'stages' })
+          }
+        />
+        {infoDialogModal}
+        {leaderboardModal}
+      </>
+    );
+  }
+
+  const stageMovesLeft = activeStage
+    ? Math.max(0, activeStage.maxMoves - stageMovesUsed)
+    : 0;
+
+  return (
+    <div className="relative h-dvh w-full overflow-hidden flex flex-col text-stone-900">
+      <ZavarehBackdrop subtle />
+
+      {/* Compact Touch-First Header with App Logo, Quick Home & Dropdown Menu */}
+      <header className="shrink-0 z-30 border-b border-stone-900/10 bg-[#FAF6EE]/92 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-2.5 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-2">
+          {/* App Logo & Title */}
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden border border-amber-700/45 bg-[#362116] shrink-0 shadow-sm">
+              {!logoFailed ? (
+                <img
+                  src={LOGO_URL}
+                  alt="لوگوی دیو و لشکر"
+                  referrerPolicy="no-referrer"
+                  onError={() => setLogoFailed(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-amber-300">
+                  <Shield className="w-4 h-4" />
+                </div>
+              )}
+            </div>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h1 className="font-display-fa text-xl sm:text-2xl font-bold text-stone-900 whitespace-nowrap shrink-0">
+                دیو و لشکر
+              </h1>
+              <span className="hidden sm:inline text-xs text-stone-600 truncate">
+                {mode === 'stages' && activeStage
+                  ? `مرحله ${toPersianNumber(activeStage.id)} از ۵۰ · ${activeStage.title}`
+                  : 'بازی سنتی شهر زواره'}
+              </span>
+            </div>
+          </div>
+
+          {/* Right Controls: Quick Home + Menu */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => requestGuardedAction('home')}
+              aria-label="بازگشت به صفحه اولیه"
+              className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 active:scale-[0.98] text-xs font-semibold text-stone-800 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <Home className="w-4 h-4 text-teal-800 shrink-0" />
+              <span className="hidden sm:inline">صفحه اولیه</span>
+            </button>
+
+            <div className="relative shrink-0" ref={dropdownRef}>
+              <button
+                type="button"
+                aria-expanded={isDropdownOpen}
+                aria-haspopup="menu"
+                onClick={() => setIsDropdownOpen((prev) => !prev)}
+                className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 sm:px-3.5 py-1.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 active:scale-[0.98] text-xs sm:text-sm font-semibold text-stone-900 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <Menu className="w-4 h-4" />
+                <span>منو</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    isDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isDropdownOpen && (
+                <div
+                  role="menu"
+                  className="animate-panel-enter absolute left-0 mt-2 w-60 rounded-2xl bg-[#FAF6EE] border border-stone-900/15 shadow-xl py-1.5 z-50 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => requestGuardedAction('restart')}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <RotateCcw className="w-4 h-4 text-teal-800 shrink-0" />
+                    <span>{mode === 'stages' ? 'شروع مجدد مرحله' : 'شروع مجدد بازی'}</span>
+                  </button>
+
+                  {mode === 'stages' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => requestGuardedAction('stages')}
+                      className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                    >
+                      <Layers className="w-4 h-4 text-amber-800 shrink-0" />
+                      <span>فهرست ۵۰ مرحله</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsDropdownOpen(false);
+                      setLeaderboardState({
+                        open: true,
+                        tab: mode === 'stages' ? 'stages' : 'competitive',
+                      });
+                    }}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <Trophy className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>جدول امتیازات و رکوردها</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsDropdownOpen(false);
+                      setActiveInfoDialog('rules');
+                    }}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <BookOpen className="w-4 h-4 text-amber-800 shrink-0" />
+                    <span>راهنمای بازی</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsDropdownOpen(false);
+                      setActiveInfoDialog('zavareh');
+                    }}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <Landmark className="w-4 h-4 text-teal-800 shrink-0" />
+                    <span>درباره زواره</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSoundEnabled((prev) => !prev);
+                      setIsDropdownOpen(false);
+                    }}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    {soundEnabled ? (
+                      <Volume2 className="w-4 h-4 text-stone-700 shrink-0" />
+                    ) : (
+                      <VolumeX className="w-4 h-4 text-stone-500 shrink-0" />
+                    )}
+                    <span>{soundEnabled ? 'قطع صدای بازی' : 'روشن کردن صدا'}</span>
+                  </button>
+
+                  <PWAInstallButton
+                    variant="menu"
+                    onTriggered={() => setIsDropdownOpen(false)}
+                  />
+
+                  <div className="my-1 border-t border-stone-900/10" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => requestGuardedAction('menu')}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-700 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <Layers className="w-4 h-4 text-stone-600 shrink-0" />
+                    <span>تغییر حالت بازی</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => requestGuardedAction('home')}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-red-800 hover:bg-red-900/6 active:bg-red-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <Home className="w-4 h-4 text-red-700 shrink-0" />
+                    <span>بازگشت به صفحه اولیه</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Workspace Locked to Remaining Viewport */}
+      <main className="flex-1 min-h-0 max-w-6xl w-full mx-auto px-2.5 sm:px-5 py-2 sm:py-3 flex flex-col justify-between gap-2 overflow-hidden">
+        {/* Compact Single-Strip HUD for Mobile Phones (< md) */}
+        <section
+          aria-label="وضعیت سریع بازی"
+          className="md:hidden shrink-0 rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3 py-1.5 flex items-center justify-between gap-2 text-xs min-w-0"
+        >
+          {mode === 'stages' && activeStage ? (
+            <>
+              <div className="flex items-center gap-1.5 font-bold min-w-0">
+                <Layers className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span className="text-stone-900 truncate">
+                  مرحله {toPersianNumber(activeStage.id)} · {activeStage.title}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 tabular-nums shrink-0">
+                <span>
+                  <span className="text-stone-500">باقی: </span>
+                  <strong className={stageMovesLeft <= 1 ? 'text-red-800' : 'text-teal-900'}>
+                    {toPersianNumber(stageMovesLeft)}
+                  </strong>
+                </span>
+                <span className="text-stone-300" aria-hidden="true">|</span>
+                <span>
+                  <span className="text-stone-500">طلایی: </span>
+                  <strong className="text-amber-800">
+                    {toPersianNumber(activeStage.optimalMoves)}
+                  </strong>
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-1.5 font-bold min-w-0">
+                {gameState.winner ? (
+                  <span>پایان بازی</span>
+                ) : gameState.turn === 'lashkar' ? (
+                  <>
+                    <Shield className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span className="text-amber-900 truncate">لشکر ({lashkarName})</span>
+                  </>
+                ) : (
+                  <>
+                    <Flame className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                    <span className="text-red-900 truncate">دیو ({divName})</span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 tabular-nums shrink-0">
+                <span>
+                  <span className="text-stone-500">مانده: </span>
+                  <strong className={remainingLashkar <= 12 ? 'text-red-800' : 'text-amber-900'}>
+                    {toPersianNumber(remainingLashkar)}
+                  </strong>
+                </span>
+                <span className="text-stone-300" aria-hidden="true">|</span>
+                <span>
+                  <span className="text-stone-500">زده: </span>
+                  <strong className="text-red-800">{toPersianNumber(gameState.capturedCount)}</strong>
+                </span>
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Full 4-Card HUD for Small/Large Tablets & Desktop (md+) */}
+        <section
+          aria-label="وضعیت فعلی بازی"
+          className="hidden md:grid shrink-0 grid-cols-4 gap-3"
+        >
+          {mode === 'stages' && activeStage ? (
+            <>
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">مرحله فعلی</div>
+                <div className="mt-0.5 flex items-center gap-1.5 font-bold text-sm text-stone-900 min-w-0">
+                  <Layers className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span className="truncate">
+                    {toPersianNumber(activeStage.id)} · {activeStage.title}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">حرکات باقی‌مانده</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span
+                    className={`text-xl font-extrabold ${
+                      stageMovesLeft <= 1 ? 'text-red-800' : 'text-teal-900'
+                    }`}
+                  >
+                    {toPersianNumber(stageMovesLeft)}
+                  </span>
+                  <span className="text-xs text-stone-500">
+                    از {toPersianNumber(activeStage.maxMoves)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">رکورد طلایی مرحله</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-xl font-extrabold text-amber-800">
+                    {toPersianNumber(activeStage.optimalMoves)}
+                  </span>
+                  <span className="text-xs text-stone-500">حرکت</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">بهترین رکورد شما</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-xl font-extrabold text-stone-900">
+                    {records.stageBest[activeStage.id]
+                      ? toPersianNumber(records.stageBest[activeStage.id].bestMoves)
+                      : '—'}
+                  </span>
+                  {records.stageBest[activeStage.id] && (
+                    <span className="text-xs text-stone-500">حرکت</span>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">نوبت فعلی</div>
+                <div className="mt-0.5 flex items-center gap-1.5 font-bold text-sm text-stone-900 min-w-0">
+                  {gameState.winner ? (
+                    <span>پایان بازی</span>
+                  ) : gameState.turn === 'lashkar' ? (
+                    <>
+                      <Shield className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span className="text-amber-900 truncate">لشکر · {lashkarName}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Flame className="w-4 h-4 text-red-700 shrink-0" />
+                      <span className="text-red-900 truncate">دیو · {divName}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">لشکر باقی‌مانده</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span
+                    className={`text-xl font-extrabold ${
+                      remainingLashkar <= 12 ? 'text-red-800' : 'text-amber-900'
+                    }`}
+                  >
+                    {toPersianNumber(remainingLashkar)}
+                  </span>
+                  <span className="text-xs text-stone-500">
+                    از {toPersianNumber(startingLashkarCount)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">مهره‌های زده‌شده</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-xl font-extrabold text-red-800">
+                    {toPersianNumber(gameState.capturedCount)}
+                  </span>
+                  <span className="text-xs text-stone-500">مهره لشکر</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">تعداد کل حرکات</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-xl font-extrabold text-stone-900">
+                    {toPersianNumber(gameState.moveCount)}
+                  </span>
+                  <span className="text-xs text-stone-500">نوبت</span>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Main 2-Column Stage */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-7 items-center">
+          {/* Board Column */}
+          <div className="lg:col-span-7 flex flex-col items-center justify-center min-h-0 w-full">
+            <GameBoard
+              board={gameState.board}
+              turn={gameState.turn}
+              moveCount={gameState.moveCount}
+              selected={selected}
+              legalMovesFromSelected={legalMovesFromSelected}
+              lastMove={gameState.lastMove}
+              disabled={Boolean(gameState.winner) || stageFailedByMoveLimit || isAITurn}
+              isStageMode={mode === 'stages'}
+              onSelectCell={handleSelectCell}
+            />
+
+            {/* Compact Live Turn Prompt & Hint Overlay */}
+            <div className="mt-1.5 w-full max-w-[520px] space-y-1 text-center px-1 min-w-0">
+              <p className="text-[11px] sm:text-xs text-stone-800 font-semibold truncate">
+                {helperMessage}
+              </p>
+              {mode === 'stages' && activeStage && showStageHint ? (
+                <div className="rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1.5 text-[11px] sm:text-xs text-amber-950 leading-5">
+                  {activeStage.hint}
+                </div>
+              ) : (
+                lastMoveSummary && (
+                  <p className="text-[11px] text-teal-900 font-medium truncate">
+                    {lastMoveSummary}
+                  </p>
+                )
+              )}
+            </div>
+
+            {/* Thumb-Zone Quick Bar below board */}
+            <div
+              className={`mt-2 w-full max-w-[520px] grid gap-1.5 sm:gap-2 shrink-0 ${
+                mode === 'stages' ? 'grid-cols-4' : 'grid-cols-3'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+              >
+                <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">بازگشت</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => requestGuardedAction('restart')}
+                className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">از نو</span>
+              </button>
+
+              {mode === 'stages' && (
+                <button
+                  type="button"
+                  onClick={() => setShowStageHint((prev) => !prev)}
+                  className={`inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border text-[11px] sm:text-xs font-semibold transition-all cursor-pointer active:scale-[0.98] min-w-0 ${
+                    showStageHint
+                      ? 'border-amber-700 bg-amber-100 text-amber-950'
+                      : 'border-amber-700/25 bg-amber-50/90 hover:bg-amber-100/70 text-amber-900'
+                  }`}
+                >
+                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">راهنمایی</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => requestGuardedAction(mode === 'stages' ? 'stages' : 'home')}
+                className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+              >
+                {mode === 'stages' ? (
+                  <>
+                    <Layers className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                    <span className="truncate">مراحل</span>
+                  </>
+                ) : (
+                  <>
+                    <Home className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                    <span className="truncate">صفحه اول</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Large Tablets & Desktop Sidebar (internal scroll so outer viewport stays locked) */}
+          <div className="hidden lg:flex lg:flex-col lg:col-span-5 h-full max-h-[calc(100dvh-165px)] min-h-0 space-y-2.5">
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-stone-900/6 border border-stone-900/10 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSidebarTab('rules')}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  sidebarTab === 'rules'
+                    ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <BookOpen className="w-4 h-4 text-amber-800" />
+                <span>راهنمای بازی</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab('zavareh')}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  sidebarTab === 'zavareh'
+                    ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <Landmark className="w-4 h-4 text-teal-800" />
+                <span>درباره زواره</span>
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
+              {sidebarTab === 'rules' ? <RulesPanel /> : <AboutZavarehPanel />}
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {infoDialogModal}
+      {leaderboardModal}
+
+      <ConfirmActionModal
+        isOpen={Boolean(confirmDialogConfig)}
+        title={confirmDialogConfig?.title ?? ''}
+        message={confirmDialogConfig?.message ?? ''}
+        confirmLabel={confirmDialogConfig?.confirmLabel ?? ''}
+        variant={confirmDialogConfig?.variant ?? 'warning'}
+        onConfirm={handleConfirmPendingAction}
+        onCancel={() => setPendingConfirmAction(null)}
+      />
+
+      <GameOverModal
+        mode={mode}
+        gameState={gameState}
+        lashkarName={lashkarName}
+        divName={divName}
+        activeStage={activeStage}
+        stageMovesUsed={stageMovesUsed}
+        stageFailedByMoveLimit={stageFailedByMoveLimit}
+        isNewRecord={lastWinMeta.isNewRecord}
+        stageStars={lastWinMeta.stars}
+        onRestart={handleRestart}
+        onNextStage={handleNextStage}
+        onOpenStageList={handleOpenStageList}
+        onOpenLeaderboard={() =>
+          setLeaderboardState({
+            open: true,
+            tab: mode === 'stages' ? 'stages' : 'competitive',
+          })
+        }
+        onBackToMenu={handleBackToHome}
+      />
+    </div>
+  );
+}

@@ -1,11 +1,46 @@
-<div align="center">
+# دیو و لشکر (Div-o-Lashkar) — بازی سنتی شهر تاریخی زواره
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+بازی فکری و سنتی شهر زواره روی تخته ۵×۵ با ۲۵ مهره «لشکر» در برابر ۳ «دیو»، شامل:
+- **بازی تک‌نفره مقابل هوش مصنوعی** در سه سطح آسان، متوسط و سخت (با تشخیص و شکستن خودکار حرکات تکراری)
+- **بازی دونفره روی یک دستگاه**
+- **بازی مرحله‌ای (۵۰ معمای محاصره)** در ۵ دسته ۱۰تایی از آسان تا استادانه
+- **جدول امتیازات و رکوردها**
+- **اجرای ۱۰۰٪ آفلاین** (تمامی فونت‌ها، تصاویر، صداها و قوانین به‌صورت محلی در برنامه بسته‌بندی شده‌اند)
 
-  <h1>Built with AI Studio</h2>
+توسعه‌دهنده: **سعید جمالی زواره**
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+---
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## اجرای نسخه وب و آفلاین (PWA)
 
-</div>
+```bash
+npm install
+npm run dev       # اجرای محیط توسعه روی پورت 3000
+npm run build     # ساخت نسخه نهایی آفلاین در پوشه dist
+```
+
+---
+
+## ساخت نسخه اندروید (APK / AAB) با Capacitor
+
+پس از دریافت پروژه از گیتهاب، برای تولید پروژه اندروید و خروجی APK مراحل زیر را اجرا کنید:
+
+```bash
+# ۱. نصب وابستگی‌ها و ساخت نسخه تولیدی وب
+npm install
+npm run build
+
+# ۲. افزودن پلتفرم اندروید (فقط بار اول)
+npx cap add android
+
+# ۳. (اختیاری) تولید خودکار آیکون‌ها و صفحه اسپلش از پوشه resources/
+npx @capacitor/assets generate --android
+
+# ۴. همگام‌سازی فایل‌های آفلاین dist با پروژه اندروید
+npm run android:sync
+
+# ۵. باز کردن پروژه در Android Studio برای Build APK / AAB
+npm run android:open
+```
+
+سپس در **Android Studio** از منوی `Build > Build Bundle(s) / APK(s) > Build APK(s)` خروجی نصب‌شدنی اندروید را بسازید.
