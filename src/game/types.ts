@@ -39,6 +39,8 @@ export interface GameState {
 export interface StageBestRecord {
   stageId: number;
   bestMoves: number;
+  bestTimeSeconds?: number;
+  score?: number;
   stars: 1 | 2 | 3;
   playerName: string;
   updatedAt: number;
@@ -51,6 +53,8 @@ export interface CompetitiveBestRecord {
   side: PlayerSide;
   difficulty?: AIDifficulty;
   moves: number;
+  durationSeconds?: number;
+  score?: number;
   lashkarRemaining: number;
   capturedCount: number;
   createdAt: number;

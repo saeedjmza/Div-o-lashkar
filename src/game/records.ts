@@ -1,5 +1,11 @@
+import { toPersianNumber } from './engine';
 import type { StageDefinition } from './stages';
-import type { CompetitiveBestRecord, RecordsStore, StageBestRecord } from './types';
+import type {
+  AIDifficulty,
+  CompetitiveBestRecord,
+  RecordsStore,
+  StageBestRecord,
+} from './types';
 
 const RECORDS_STORAGE_KEY = 'div_lashkar_records_v1';
 
@@ -8,6 +14,88 @@ const DEFAULT_RECORDS: RecordsStore = {
   stageBest: {},
   competitiveRecords: [],
 };
+
+function formatTwoDigits(n: number): string {
+  const clamped = Math.max(0, Math.min(99, Math.floor(n)));
+  return `${toPersianNumber(Math.floor(clamped / 10))}${toPersianNumber(clamped % 10)}`;
+}
+
+export function formatScore(score: number): string {
+  const rounded = Math.max(0, Math.round(score));
+  return rounded
+    .toLocaleString('en-US')
+    .replace(/\d/g, (d) => toPersianNumber(Number(d)))
+    .replace(/,/g, '٬');
+}
+
+export function formatDuration(seconds?: number): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+    return '—';
+  }
+  const whole = Math.floor(seconds);
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${mins >= 100 ? toPersianNumber(mins) : formatTwoDigits(mins)}:${formatTwoDigits(secs)}`;
+}
+
+export function calculateStageScore(
+  stage: StageDefinition,
+  movesUsed: number,
+  durationSeconds: number
+): number {
+  const safeDuration = Math.max(0, Math.round(durationSeconds));
+  const moveAdvantage = Math.max(0, stage.maxMoves - movesUsed);
+  const movePoints =
+    moveAdvantage * 600 +
+    (movesUsed <= stage.optimalMoves ? 400 : 150) +
+    stage.tier * 120;
+  // Faster completion earns strictly higher time bonus (max 400, min 1)
+  const timeBonus = Math.max(1, Math.round(400 / (1 + safeDuration / 30)));
+  return 500 + movePoints + timeBonus;
+}
+
+export function calculateCompetitiveScore(params: {
+  moves: number;
+  durationSeconds: number;
+  lashkarRemaining: number;
+  difficulty?: AIDifficulty;
+  mode: 'ai' | 'local';
+}): number {
+  const safeMoves = Math.max(1, params.moves);
+  const safeDuration = Math.max(0, Math.round(params.durationSeconds));
+  const diffBonus =
+    params.mode === 'local'
+      ? 100
+      : params.difficulty === 'hard'
+      ? 450
+      : params.difficulty === 'medium'
+      ? 220
+      : 50;
+  // Fewer moves = higher score (500 per move saved); at equal moves, less time = higher score
+  const moveScore = Math.max(0, 120 - safeMoves) * 500;
+  const timeBonus = Math.max(1, Math.round(400 / (1 + safeDuration / 60)));
+  const pieceBonus = params.lashkarRemaining * 15;
+  return 500 + diffBonus + moveScore + timeBonus + pieceBonus;
+}
+
+export function getStageRecordScore(
+  stage: StageDefinition,
+  record: StageBestRecord
+): number {
+  if (typeof record.score === 'number') return record.score;
+  return calculateStageScore(stage, record.bestMoves, record.bestTimeSeconds ?? 999);
+}
+
+export function getCompetitiveRecordScore(record: CompetitiveBestRecord): number {
+  if (typeof record.score === 'number') return record.score;
+  return calculateCompetitiveScore({
+    moves: record.moves,
+    durationSeconds: record.durationSeconds ?? 999,
+    lashkarRemaining: record.lashkarRemaining,
+    difficulty: record.difficulty,
+    mode: record.mode,
+  });
+}
 
 export function loadRecords(): RecordsStore {
   try {
@@ -37,9 +125,29 @@ function persistRecords(store: RecordsStore): void {
   }
 }
 
-export function calculateStageStars(stage: StageDefinition, movesUsed: number): 1 | 2 | 3 {
-  if (movesUsed <= stage.optimalMoves) return 3;
-  if (movesUsed <= stage.optimalMoves + 1) return 2;
+export function getStageTimeLimits(stage: StageDefinition): {
+  goldSeconds: number;
+  silverSeconds: number;
+} {
+  const goldSeconds = 10 + stage.optimalMoves * 8 + stage.tier * 4;
+  const silverSeconds = goldSeconds * 2;
+  return { goldSeconds, silverSeconds };
+}
+
+export function calculateStageStars(
+  stage: StageDefinition,
+  movesUsed: number,
+  durationSeconds: number = 0
+): 1 | 2 | 3 {
+  const { goldSeconds, silverSeconds } = getStageTimeLimits(stage);
+  const safeDuration = Math.max(0, Math.round(durationSeconds));
+
+  if (movesUsed <= stage.optimalMoves && safeDuration <= goldSeconds) {
+    return 3;
+  }
+  if (movesUsed <= stage.optimalMoves + 1 && safeDuration <= silverSeconds) {
+    return 2;
+  }
   return 1;
 }
 
@@ -47,19 +155,38 @@ export function saveStageWin(
   current: RecordsStore,
   stage: StageDefinition,
   movesUsed: number,
+  durationSeconds: number,
   playerName: string
-): { isNewBest: boolean; stars: 1 | 2 | 3; store: RecordsStore } {
-  const stars = calculateStageStars(stage, movesUsed);
+): { isNewBest: boolean; stars: 1 | 2 | 3; score: number; store: RecordsStore } {
+  const safeDuration = Math.max(1, Math.round(durationSeconds));
+  const earnedStars = calculateStageStars(stage, movesUsed, safeDuration);
+  const score = calculateStageScore(stage, movesUsed, safeDuration);
   const existing = current.stageBest[stage.id];
-  const isNewBest = !existing || movesUsed < existing.bestMoves;
+  const existingTime = existing?.bestTimeSeconds ?? Infinity;
+
+  // Fewer moves wins; on equal moves, shorter time wins!
+  const isNewBest =
+    !existing ||
+    movesUsed < existing.bestMoves ||
+    (movesUsed === existing.bestMoves && safeDuration < existingTime);
+
+  const bestStars = (existing ? Math.max(existing.stars, earnedStars) : earnedStars) as 1 | 2 | 3;
   const cleanName = playerName.trim() || 'بازیکن';
 
   const nextRecord: StageBestRecord = isNewBest
     ? {
         stageId: stage.id,
         bestMoves: movesUsed,
-        stars,
+        bestTimeSeconds: safeDuration,
+        score,
+        stars: bestStars,
         playerName: cleanName,
+        updatedAt: Date.now(),
+      }
+    : existing.stars < earnedStars
+    ? {
+        ...existing,
+        stars: bestStars,
         updatedAt: Date.now(),
       }
     : existing;
@@ -76,12 +203,15 @@ export function saveStageWin(
   };
 
   persistRecords(nextStore);
-  return { isNewBest, stars, store: nextStore };
+  return { isNewBest, stars: earnedStars, score, store: nextStore };
 }
 
 export function sortCompetitiveRecords(records: CompetitiveBestRecord[]): CompetitiveBestRecord[] {
   return [...records].sort((a, b) => {
     if (a.moves !== b.moves) return a.moves - b.moves; // Fewer moves wins!
+    const aTime = a.durationSeconds ?? Infinity;
+    const bTime = b.durationSeconds ?? Infinity;
+    if (aTime !== bTime) return aTime - bTime; // Shorter time wins!
     if (a.lashkarRemaining !== b.lashkarRemaining) {
       return b.lashkarRemaining - a.lashkarRemaining;
     }
@@ -91,10 +221,21 @@ export function sortCompetitiveRecords(records: CompetitiveBestRecord[]): Compet
 
 export function saveCompetitiveWin(
   current: RecordsStore,
-  entry: Omit<CompetitiveBestRecord, 'id' | 'createdAt'>
-): { isTopRecord: boolean; rank: number; store: RecordsStore } {
+  entry: Omit<CompetitiveBestRecord, 'id' | 'createdAt' | 'score'>
+): { isTopRecord: boolean; rank: number; score: number; store: RecordsStore } {
+  const safeDuration = Math.max(1, Math.round(entry.durationSeconds ?? 1));
+  const score = calculateCompetitiveScore({
+    moves: entry.moves,
+    durationSeconds: safeDuration,
+    lashkarRemaining: entry.lashkarRemaining,
+    difficulty: entry.difficulty,
+    mode: entry.mode,
+  });
+
   const record: CompetitiveBestRecord = {
     ...entry,
+    durationSeconds: safeDuration,
+    score,
     playerName: entry.playerName.trim() || 'بازیکن',
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     createdAt: Date.now(),
@@ -106,11 +247,12 @@ export function saveCompetitiveWin(
       r.side === record.side &&
       (r.mode === 'local' || r.difficulty === record.difficulty)
   );
-  const prevBest = categoryMatches.reduce(
-    (min, r) => (r.moves < min ? r.moves : min),
-    Infinity
-  );
-  const isTopRecord = record.moves < prevBest;
+  const bestInCategory = sortCompetitiveRecords(categoryMatches)[0];
+  const isTopRecord =
+    !bestInCategory ||
+    record.moves < bestInCategory.moves ||
+    (record.moves === bestInCategory.moves &&
+      safeDuration < (bestInCategory.durationSeconds ?? Infinity));
 
   const combined = sortCompetitiveRecords([...current.competitiveRecords, record]).slice(0, 50);
   const rank = combined.findIndex((r) => r.id === record.id) + 1;
@@ -121,20 +263,35 @@ export function saveCompetitiveWin(
   };
 
   persistRecords(nextStore);
-  return { isTopRecord, rank, store: nextStore };
+  return { isTopRecord, rank, score, store: nextStore };
 }
 
-export function getStageSummaryStats(store: RecordsStore): {
+export function getStageSummaryStats(
+  store: RecordsStore,
+  stagesList: StageDefinition[] = []
+): {
   solvedCount: number;
   totalStars: number;
   totalBestMoves: number;
+  totalBestTimeSeconds: number;
+  totalScore: number;
   perfectCount: number;
 } {
   const values = Object.values(store.stageBest);
+  const stageMap = new Map(stagesList.map((s) => [s.id, s]));
+  const totalScore = values.reduce((sum, r) => {
+    if (typeof r.score === 'number') return sum + r.score;
+    const st = stageMap.get(r.stageId);
+    if (!st) return sum;
+    return sum + calculateStageScore(st, r.bestMoves, r.bestTimeSeconds ?? 999);
+  }, 0);
+
   return {
     solvedCount: values.length,
     totalStars: values.reduce((sum, r) => sum + r.stars, 0),
     totalBestMoves: values.reduce((sum, r) => sum + r.bestMoves, 0),
+    totalBestTimeSeconds: values.reduce((sum, r) => sum + (r.bestTimeSeconds ?? 0), 0),
+    totalScore,
     perfectCount: values.filter((r) => r.stars === 3).length,
   };
 }

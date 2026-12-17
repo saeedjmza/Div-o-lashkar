@@ -1,6 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Award, Flame, Medal, Shield, Star, Trophy, X } from 'lucide-react';
-import { getStageSummaryStats, sortCompetitiveRecords } from '../game/records';
+import { Award, Clock, Flame, Medal, Shield, Star, Trophy, X } from 'lucide-react';
+import {
+  formatDuration,
+  formatScore,
+  getCompetitiveRecordScore,
+  getStageRecordScore,
+  getStageSummaryStats,
+  sortCompetitiveRecords,
+} from '../game/records';
 import { STAGE_TIERS, STAGES, StageTierNumber } from '../game/stages';
 import { toPersianNumber } from '../game/engine';
 import { AIDifficulty, RecordsStore } from '../game/types';
@@ -28,7 +35,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   const [tierFilter, setTierFilter] = useState<'all' | StageTierNumber>('all');
   const [compFilter, setCompFilter] = useState<'all' | 'ai_lashkar' | 'ai_div' | 'local'>('all');
 
-  const stageStats = useMemo(() => getStageSummaryStats(records), [records]);
+  const stageStats = useMemo(() => getStageSummaryStats(records, STAGES), [records]);
 
   const solvedStagesList = useMemo(() => {
     return STAGES.filter((s) => {
@@ -37,6 +44,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
     }).map((s) => ({
       stage: s,
       record: records.stageBest[s.id],
+      score: getStageRecordScore(s, records.stageBest[s.id]),
     }));
   }, [records.stageBest, tierFilter]);
 
@@ -130,12 +138,16 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                   </div>
                 </div>
                 <div className="rounded-xl bg-[#F5EFE4] border border-stone-900/10 p-3 text-center">
-                  <div className="text-[11px] text-stone-500">مجموع کمترین حرکات</div>
+                  <div className="text-[11px] text-stone-500">مجموع امتیاز</div>
                   <div className="mt-1 text-lg font-extrabold text-stone-900 tabular-nums">
-                    {toPersianNumber(stageStats.totalBestMoves)}
+                    {formatScore(stageStats.totalScore)}
                   </div>
                 </div>
               </div>
+
+              <p className="text-xs text-stone-600">
+                ستاره و امتیاز هر مرحله بر پایه <strong>حرکت کمتر و زمان کمتر</strong> محاسبه می‌شود؛ سرعت و دقت بیشتر یعنی ستاره و امتیاز بالاتر.
+              </p>
 
               {/* Tier Filter */}
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
@@ -174,12 +186,12 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                     هنوز مرحله‌ای در این بخش ثبت نشده است.
                   </p>
                   <p className="text-xs text-stone-600">
-                    با حل مراحل از منوی بازی مرحله‌ای، کمترین تعداد حرکات شما برای هر مرحله در اینجا ثبت می‌شود.
+                    با حل مراحل از منوی بازی مرحله‌ای، کمترین حرکت و زمان صرف‌شده برای هر مرحله ثبت می‌شود.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {solvedStagesList.map(({ stage, record }) => (
+                  {solvedStagesList.map(({ stage, record, score }) => (
                     <div
                       key={stage.id}
                       className="rounded-xl bg-white/80 border border-stone-900/10 px-3.5 py-2.5 flex items-center justify-between gap-3"
@@ -193,12 +205,19 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                             {stage.title}
                           </span>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-stone-500">
-                          ثبت‌شده توسط {record.playerName} · هدف طلایی: {toPersianNumber(stage.optimalMoves)} حرکت
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-stone-500">
+                          <span>ثبت: {record.playerName}</span>
+                          <span className="inline-flex items-center gap-0.5 tabular-nums text-stone-700">
+                            <Clock className="w-3 h-3 text-teal-700" />
+                            <span dir="ltr">{formatDuration(record.bestTimeSeconds)}</span>
+                          </span>
+                          <span className="tabular-nums text-amber-800 font-semibold">
+                            {formatScore(score)} امتیاز
+                          </span>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-2.5 shrink-0">
                         <div className="flex items-center gap-0.5">
                           {[1, 2, 3].map((idx) => (
                             <Star
@@ -225,7 +244,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
           ) : (
             <>
               <p className="text-xs text-stone-600">
-                رتبه‌بندی بر اساس <strong>کمترین تعداد حرکت کل بازی</strong> تا رسیدن به پیروزی مرتب شده است.
+                رتبه‌بندی بر اساس <strong>کمترین تعداد حرکت و کمترین زمان صرف‌شده</strong> تا رسیدن به پیروزی مرتب شده است.
               </p>
 
               {/* Competitive Filter */}
@@ -260,61 +279,70 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                     هنوز رکورد رقابتی در این بخش ثبت نشده است.
                   </p>
                   <p className="text-xs text-stone-600">
-                    یک دست بازی تک‌نفره یا دونفره را به پایان برسانید تا رکورد برنده در جدول ثبت شود.
+                    یک دست بازی تک‌نفره یا دونفره را به پایان برسانید تا رکورد برنده بر اساس حرکت و زمان ثبت شود.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {sortedCompetitive.map((rec, idx) => (
-                    <div
-                      key={rec.id}
-                      className="rounded-xl bg-white/80 border border-stone-900/10 px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 tabular-nums ${
-                            idx === 0
-                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                              : idx === 1
-                              ? 'bg-stone-200 text-stone-700'
-                              : idx === 2
-                              ? 'bg-orange-100 text-orange-800'
-                              : 'bg-stone-100 text-stone-600'
-                          }`}
-                        >
-                          {idx < 3 ? <Medal className="w-4 h-4" /> : toPersianNumber(idx + 1)}
+                  {sortedCompetitive.map((rec, idx) => {
+                    const score = getCompetitiveRecordScore(rec);
+                    return (
+                      <div
+                        key={rec.id}
+                        className="rounded-xl bg-white/80 border border-stone-900/10 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 tabular-nums ${
+                              idx === 0
+                                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                : idx === 1
+                                ? 'bg-stone-200 text-stone-700'
+                                : idx === 2
+                                ? 'bg-orange-100 text-orange-800'
+                                : 'bg-stone-100 text-stone-600'
+                            }`}
+                          >
+                            {idx < 3 ? <Medal className="w-4 h-4" /> : toPersianNumber(idx + 1)}
+                          </div>
+
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              {rec.side === 'lashkar' ? (
+                                <Shield className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              ) : (
+                                <Flame className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                              )}
+                              <span className="text-sm font-bold text-stone-900 truncate">
+                                {rec.playerName}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-stone-500">
+                              <span>
+                                {rec.side === 'lashkar' ? 'لشکر' : 'دیو'} ·{' '}
+                                {rec.mode === 'ai'
+                                  ? `هوش مصنوعی (${DIFFICULTY_LABELS[rec.difficulty ?? 'medium']})`
+                                  : 'دونفره'}
+                              </span>
+                              <span className="tabular-nums text-amber-800 font-semibold">
+                                {formatScore(score)} امتیاز
+                              </span>
+                            </div>
+                          </div>
                         </div>
 
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            {rec.side === 'lashkar' ? (
-                              <Shield className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                            ) : (
-                              <Flame className="w-3.5 h-3.5 text-red-700 shrink-0" />
-                            )}
-                            <span className="text-sm font-bold text-stone-900 truncate">
-                              {rec.playerName}
-                            </span>
+                        <div className="text-left shrink-0 tabular-nums">
+                          <div className="text-sm font-extrabold text-teal-900">
+                            {toPersianNumber(rec.moves)} حرکت
                           </div>
-                          <div className="mt-0.5 text-[11px] text-stone-500">
-                            {rec.side === 'lashkar' ? 'لشکر' : 'دیو'} ·{' '}
-                            {rec.mode === 'ai'
-                              ? `مقابل هوش مصنوعی (${DIFFICULTY_LABELS[rec.difficulty ?? 'medium']})`
-                              : 'بازی دونفره'}
+                          <div className="text-[11px] text-stone-600 inline-flex items-center justify-end gap-1">
+                            <Clock className="w-3 h-3 text-teal-700" />
+                            <span dir="ltr">{formatDuration(rec.durationSeconds)}</span>
                           </div>
                         </div>
                       </div>
-
-                      <div className="text-left shrink-0 tabular-nums">
-                        <div className="text-sm font-extrabold text-teal-900">
-                          {toPersianNumber(rec.moves)} حرکت
-                        </div>
-                        <div className="text-[11px] text-stone-500">
-                          مانده: {toPersianNumber(rec.lashkarRemaining)}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>

@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowLeft,
+  Clock,
   Flame,
   Home,
   Layers,
@@ -11,6 +12,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { countRemainingLashkar, toPersianNumber } from '../game/engine';
+import { formatDuration, formatScore, getStageTimeLimits } from '../game/records';
 import { StageDefinition } from '../game/stages';
 import { GameMode, GameState } from '../game/types';
 
@@ -21,9 +23,11 @@ interface GameOverModalProps {
   divName: string;
   activeStage: StageDefinition | null;
   stageMovesUsed: number;
+  elapsedSeconds: number;
   stageFailedByMoveLimit: boolean;
   isNewRecord: boolean;
   stageStars: 1 | 2 | 3 | null;
+  recordScore: number | null;
   onRestart: () => void;
   onNextStage: () => void;
   onOpenStageList: () => void;
@@ -38,9 +42,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   divName,
   activeStage,
   stageMovesUsed,
+  elapsedSeconds,
   stageFailedByMoveLimit,
   isNewRecord,
   stageStars,
+  recordScore,
   onRestart,
   onNextStage,
   onOpenStageList,
@@ -51,6 +57,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   if (!isOpen) return null;
 
   const remaining = countRemainingLashkar(gameState.board);
+  const formattedTime = formatDuration(elapsedSeconds);
 
   // Stage Mode UI
   if (mode === 'stages' && activeStage) {
@@ -91,48 +98,71 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </h2>
 
           {isStageWin && stageStars && (
-            <div className="mt-3 flex items-center justify-center gap-1.5" aria-label={`${stageStars} ستاره`}>
-              {[1, 2, 3].map((idx) => (
-                <Star
-                  key={idx}
-                  className={`w-7 h-7 ${
-                    idx <= stageStars ? 'text-amber-500 fill-amber-400' : 'text-stone-300'
-                  }`}
-                />
-              ))}
+            <div className="mt-3 flex flex-col items-center gap-1.5">
+              <div className="flex items-center justify-center gap-1.5" aria-label={`${stageStars} ستاره`}>
+                {[1, 2, 3].map((idx) => (
+                  <Star
+                    key={idx}
+                    className={`w-7 h-7 ${
+                      idx <= stageStars ? 'text-amber-500 fill-amber-400' : 'text-stone-300'
+                    }`}
+                  />
+                ))}
+              </div>
+              {stageStars < 3 && (
+                <p className="text-[11px] text-stone-600">
+                  شرط ۳ ستاره: حداکثر {toPersianNumber(activeStage.optimalMoves)} حرکت در{' '}
+                  <span dir="ltr" className="inline-block font-semibold text-teal-900">
+                    {formatDuration(getStageTimeLimits(activeStage).goldSeconds)}
+                  </span>
+                </p>
+              )}
             </div>
           )}
 
           {isStageWin && isNewRecord && (
             <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>رکورد جدید با {toPersianNumber(stageMovesUsed)} حرکت ثبت شد!</span>
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                رکورد جدید: {toPersianNumber(stageMovesUsed)} حرکت در{' '}
+                <span dir="ltr" className="inline-block">{formattedTime}</span>
+                {recordScore ? ` (${formatScore(recordScore)} امتیاز)` : ''}
+              </span>
             </div>
           )}
 
           <p className="mt-2.5 text-sm leading-6 text-stone-700">
             {isStageWin
-              ? `هر سه دیو در ${toPersianNumber(stageMovesUsed)} حرکت کاملاً محاصره شدند.`
+              ? `هر سه دیو در ${toPersianNumber(stageMovesUsed)} حرکت و زمان ${formattedTime} کاملاً محاصره شدند.`
               : failText}
           </p>
 
-          <div className="mt-5 grid grid-cols-3 gap-2 py-3.5 border-y border-stone-900/10 text-xs">
+          <div className="mt-5 grid grid-cols-4 gap-1.5 py-3.5 border-y border-stone-900/10 text-[11px]">
             <div>
-              <div className="text-stone-500">حرکت‌های شما</div>
-              <div className="mt-1 text-lg font-bold text-teal-900 tabular-nums">
+              <div className="text-stone-500">حرکت‌ها</div>
+              <div className="mt-1 text-base sm:text-lg font-bold text-teal-900 tabular-nums">
                 {toPersianNumber(stageMovesUsed)}
               </div>
             </div>
             <div>
-              <div className="text-stone-500">رکورد طلایی</div>
-              <div className="mt-1 text-lg font-bold text-amber-900 tabular-nums">
+              <div className="text-stone-500 flex items-center justify-center gap-0.5">
+                <Clock className="w-3 h-3" />
+                <span>زمان</span>
+              </div>
+              <div className="mt-1 text-base sm:text-lg font-bold text-stone-900 tabular-nums">
+                {formattedTime}
+              </div>
+            </div>
+            <div>
+              <div className="text-stone-500">هدف طلایی</div>
+              <div className="mt-1 text-base sm:text-lg font-bold text-amber-900 tabular-nums">
                 {toPersianNumber(activeStage.optimalMoves)}
               </div>
             </div>
             <div>
-              <div className="text-stone-500">سقف مجاز</div>
-              <div className="mt-1 text-lg font-bold text-stone-900 tabular-nums">
-                {toPersianNumber(activeStage.maxMoves)}
+              <div className="text-stone-500">امتیاز</div>
+              <div className="mt-1 text-base sm:text-lg font-bold text-amber-800 tabular-nums">
+                {isStageWin && recordScore ? formatScore(recordScore) : '—'}
               </div>
             </div>
           </div>
@@ -166,9 +196,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>
-                  {stageMovesUsed > activeStage.optimalMoves
-                    ? 'تکرار برای ثبت حرکت کمتر'
-                    : 'تکرار همین مرحله'}
+                  {stageStars && stageStars < 3
+                    ? 'تکرار برای کسب ۳ ستاره (حرکت و زمان کمتر)'
+                    : 'تکرار برای رکورد زمانی بهتر'}
                 </span>
               </button>
             )}
@@ -223,30 +253,41 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
         {isNewRecord && (
           <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold">
-            <Trophy className="w-3.5 h-3.5" />
-            <span>بهترین رکورد جدید این دسته با {toPersianNumber(gameState.moveCount)} حرکت!</span>
+            <Trophy className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              برترین رکورد جدید: {toPersianNumber(gameState.moveCount)} حرکت در {formattedTime}!
+            </span>
           </div>
         )}
 
         <p className="mt-2.5 text-sm leading-6 text-stone-700">{reasonText}</p>
 
-        <div className="mt-5 grid grid-cols-3 gap-2 py-3.5 border-y border-stone-900/10 text-xs">
+        <div className="mt-5 grid grid-cols-4 gap-1.5 py-3.5 border-y border-stone-900/10 text-[11px]">
           <div>
-            <div className="text-stone-500">لشکر باقی‌مانده</div>
-            <div className="mt-1 text-lg font-bold text-amber-900 tabular-nums">
+            <div className="text-stone-500">حرکات</div>
+            <div className="mt-1 text-base sm:text-lg font-bold text-stone-900 tabular-nums">
+              {toPersianNumber(gameState.moveCount)}
+            </div>
+          </div>
+          <div>
+            <div className="text-stone-500 flex items-center justify-center gap-0.5">
+              <Clock className="w-3 h-3" />
+              <span>زمان</span>
+            </div>
+            <div className="mt-1 text-base sm:text-lg font-bold text-teal-900 tabular-nums">
+              {formattedTime}
+            </div>
+          </div>
+          <div>
+            <div className="text-stone-500">مانده</div>
+            <div className="mt-1 text-base sm:text-lg font-bold text-amber-900 tabular-nums">
               {toPersianNumber(remaining)}
             </div>
           </div>
           <div>
-            <div className="text-stone-500">لشکر زده‌شده</div>
-            <div className="mt-1 text-lg font-bold text-red-800 tabular-nums">
-              {toPersianNumber(gameState.capturedCount)}
-            </div>
-          </div>
-          <div>
-            <div className="text-stone-500">تعداد حرکات</div>
-            <div className="mt-1 text-lg font-bold text-stone-900 tabular-nums">
-              {toPersianNumber(gameState.moveCount)}
+            <div className="text-stone-500">امتیاز</div>
+            <div className="mt-1 text-base sm:text-lg font-bold text-amber-800 tabular-nums">
+              {recordScore ? formatScore(recordScore) : '—'}
             </div>
           </div>
         </div>

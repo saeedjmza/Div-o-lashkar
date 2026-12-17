@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   ChevronDown,
+  Clock,
   Flame,
   Home,
   Landmark,
@@ -38,7 +39,7 @@ import {
   sameCoord,
   toPersianNumber,
 } from './game/engine';
-import { loadRecords, saveCompetitiveWin, saveStageWin } from './game/records';
+import { formatDuration, loadRecords, saveCompetitiveWin, saveStageWin } from './game/records';
 import { playCaptureSound, playMoveSound, playWinSound } from './game/sound';
 import { getStageById, StageDefinition } from './game/stages';
 import {
@@ -107,7 +108,9 @@ export default function App() {
   const [lastWinMeta, setLastWinMeta] = useState<{
     isNewRecord: boolean;
     stars: 1 | 2 | 3 | null;
-  }>({ isNewRecord: false, stars: null });
+    score: number | null;
+  }>({ isNewRecord: false, stars: null, score: null });
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
 
   const [gameState, setGameState] = useState<GameState>(() => createInitialGameState());
   const [history, setHistory] = useState<GameState[]>([]);
@@ -227,6 +230,24 @@ export default function App() {
     };
   }, [isDropdownOpen, activeInfoDialog, leaderboardState.open]);
 
+  const isMatchActive =
+    screen === 'playing' &&
+    !gameState.winner &&
+    !stageFailedByMoveLimit &&
+    !pendingConfirmAction &&
+    !activeInfoDialog &&
+    !leaderboardState.open;
+
+  useEffect(() => {
+    if (!isMatchActive) return;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isMatchActive]);
+
   const executeMove = useCallback(
     (move: Move) => {
       setHistory((prev) => [...prev, gameState]);
@@ -237,9 +258,14 @@ export default function App() {
       // Record completion & best scores automatically when a game/stage concludes
       if (mode === 'stages' && activeStage && nextState.winner === 'lashkar') {
         const movesUsed = Math.ceil(nextState.moveCount / 2);
+        const duration = Math.max(1, elapsedSeconds);
         setRecords((prevRecords) => {
-          const result = saveStageWin(prevRecords, activeStage, movesUsed, player1Name);
-          setLastWinMeta({ isNewRecord: result.isNewBest, stars: result.stars });
+          const result = saveStageWin(prevRecords, activeStage, movesUsed, duration, player1Name);
+          setLastWinMeta({
+            isNewRecord: result.isNewBest,
+            stars: result.stars,
+            score: result.score,
+          });
           return result.store;
         });
         playWinSound(soundEnabled);
@@ -252,6 +278,7 @@ export default function App() {
           const winnerName =
             nextState.winner === 'lashkar' ? lashkarName : divName;
           const remaining = countRemainingLashkar(nextState.board);
+          const duration = Math.max(1, elapsedSeconds);
           setRecords((prevRecords) => {
             const result = saveCompetitiveWin(prevRecords, {
               playerName: winnerName,
@@ -259,14 +286,19 @@ export default function App() {
               side: nextState.winner!,
               difficulty: mode === 'ai' ? difficulty : undefined,
               moves: nextState.moveCount,
+              durationSeconds: duration,
               lashkarRemaining: remaining,
               capturedCount: nextState.capturedCount,
             });
-            setLastWinMeta({ isNewRecord: result.isTopRecord, stars: null });
+            setLastWinMeta({
+              isNewRecord: result.isTopRecord,
+              stars: null,
+              score: result.score,
+            });
             return result.store;
           });
         } else {
-          setLastWinMeta({ isNewRecord: false, stars: null });
+          setLastWinMeta({ isNewRecord: false, stars: null, score: null });
         }
         playWinSound(soundEnabled);
         return;
@@ -280,7 +312,7 @@ export default function App() {
         playMoveSound(soundEnabled);
       }
     },
-    [gameState, mode, activeStage, player1Name, humanSide, lashkarName, divName, difficulty, soundEnabled]
+    [gameState, mode, activeStage, elapsedSeconds, player1Name, humanSide, lashkarName, divName, difficulty, soundEnabled]
   );
 
   // Trigger AI turn (competitive AI or defending Stage Div AI)
@@ -311,7 +343,8 @@ export default function App() {
   const handleStartMatch = useCallback(() => {
     setActiveStage(null);
     setShowStageHint(false);
-    setLastWinMeta({ isNewRecord: false, stars: null });
+    setLastWinMeta({ isNewRecord: false, stars: null, score: null });
+    setElapsedSeconds(0);
     setGameState(createInitialGameState());
     setHistory([]);
     setSelected(null);
@@ -324,7 +357,8 @@ export default function App() {
     setMode('stages');
     setActiveStage(stage);
     setShowStageHint(false);
-    setLastWinMeta({ isNewRecord: false, stars: null });
+    setLastWinMeta({ isNewRecord: false, stars: null, score: null });
+    setElapsedSeconds(0);
     setGameState(createStageGameState(stage));
     setHistory([]);
     setSelected(null);
@@ -334,7 +368,8 @@ export default function App() {
   }, []);
 
   const handleRestart = useCallback(() => {
-    setLastWinMeta({ isNewRecord: false, stars: null });
+    setLastWinMeta({ isNewRecord: false, stars: null, score: null });
+    setElapsedSeconds(0);
     if (mode === 'stages' && activeStage) {
       setGameState(createStageGameState(activeStage));
     } else {
@@ -888,7 +923,7 @@ export default function App() {
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 tabular-nums shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 tabular-nums shrink-0">
                 <span>
                   <span className="text-stone-500">باقی: </span>
                   <strong className={stageMovesLeft <= 1 ? 'text-red-800' : 'text-teal-900'}>
@@ -896,11 +931,9 @@ export default function App() {
                   </strong>
                 </span>
                 <span className="text-stone-300" aria-hidden="true">|</span>
-                <span>
-                  <span className="text-stone-500">طلایی: </span>
-                  <strong className="text-amber-800">
-                    {toPersianNumber(activeStage.optimalMoves)}
-                  </strong>
+                <span className="inline-flex items-center gap-0.5 text-stone-700 font-semibold">
+                  <Clock className="w-3 h-3 text-teal-800 shrink-0" />
+                  <span dir="ltr">{formatDuration(elapsedSeconds)}</span>
                 </span>
               </div>
             </>
@@ -922,7 +955,7 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2 tabular-nums shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 tabular-nums shrink-0">
                 <span>
                   <span className="text-stone-500">مانده: </span>
                   <strong className={remainingLashkar <= 12 ? 'text-red-800' : 'text-amber-900'}>
@@ -930,19 +963,19 @@ export default function App() {
                   </strong>
                 </span>
                 <span className="text-stone-300" aria-hidden="true">|</span>
-                <span>
-                  <span className="text-stone-500">زده: </span>
-                  <strong className="text-red-800">{toPersianNumber(gameState.capturedCount)}</strong>
+                <span className="inline-flex items-center gap-0.5 text-stone-700 font-semibold">
+                  <Clock className="w-3 h-3 text-teal-800 shrink-0" />
+                  <span dir="ltr">{formatDuration(elapsedSeconds)}</span>
                 </span>
               </div>
             </>
           )}
         </section>
 
-        {/* Full 4-Card HUD for Small/Large Tablets & Desktop (md+) */}
+        {/* Full 5-Card HUD for Small/Large Tablets & Desktop (md+) */}
         <section
           aria-label="وضعیت فعلی بازی"
-          className="hidden md:grid shrink-0 grid-cols-4 gap-3"
+          className="hidden md:grid shrink-0 grid-cols-5 gap-3"
         >
           {mode === 'stages' && activeStage ? (
             <>
@@ -973,7 +1006,17 @@ export default function App() {
               </div>
 
               <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
-                <div className="text-[11px] text-stone-500">رکورد طلایی مرحله</div>
+                <div className="text-[11px] text-stone-500">زمان بازی</div>
+                <div className="mt-0.5 flex items-center gap-1.5 tabular-nums">
+                  <Clock className="w-4 h-4 text-teal-800 shrink-0" />
+                  <span dir="ltr" className="text-xl font-extrabold text-stone-900">
+                    {formatDuration(elapsedSeconds)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">رکورد طلایی</div>
                 <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
                   <span className="text-xl font-extrabold text-amber-800">
                     {toPersianNumber(activeStage.optimalMoves)}
@@ -984,14 +1027,19 @@ export default function App() {
 
               <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
                 <div className="text-[11px] text-stone-500">بهترین رکورد شما</div>
-                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-xl font-extrabold text-stone-900">
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums truncate">
+                  <span className="text-lg font-extrabold text-stone-900">
                     {records.stageBest[activeStage.id]
                       ? toPersianNumber(records.stageBest[activeStage.id].bestMoves)
                       : '—'}
                   </span>
                   {records.stageBest[activeStage.id] && (
-                    <span className="text-xs text-stone-500">حرکت</span>
+                    <span className="text-xs text-stone-500 truncate">
+                      حرکت ·{' '}
+                      <span dir="ltr" className="inline-block">
+                        {formatDuration(records.stageBest[activeStage.id].bestTimeSeconds)}
+                      </span>
+                    </span>
                   )}
                 </div>
               </div>
@@ -1050,6 +1098,16 @@ export default function App() {
                     {toPersianNumber(gameState.moveCount)}
                   </span>
                   <span className="text-xs text-stone-500">نوبت</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">زمان بازی</div>
+                <div className="mt-0.5 flex items-center gap-1.5 tabular-nums">
+                  <Clock className="w-4 h-4 text-teal-800 shrink-0" />
+                  <span dir="ltr" className="text-xl font-extrabold text-stone-900">
+                    {formatDuration(elapsedSeconds)}
+                  </span>
                 </div>
               </div>
             </>
@@ -1206,9 +1264,11 @@ export default function App() {
         divName={divName}
         activeStage={activeStage}
         stageMovesUsed={stageMovesUsed}
+        elapsedSeconds={elapsedSeconds}
         stageFailedByMoveLimit={stageFailedByMoveLimit}
         isNewRecord={lastWinMeta.isNewRecord}
         stageStars={lastWinMeta.stars}
+        recordScore={lastWinMeta.score}
         onRestart={handleRestart}
         onNextStage={handleNextStage}
         onOpenStageList={handleOpenStageList}

@@ -8,7 +8,7 @@ import {
   Star,
   Trophy,
 } from 'lucide-react';
-import { getStageSummaryStats } from '../game/records';
+import { formatDuration, getStageSummaryStats } from '../game/records';
 import { STAGE_TIERS, STAGES, StageDefinition, StageTierNumber } from '../game/stages';
 import { toPersianNumber } from '../game/engine';
 import { RecordsStore } from '../game/types';
@@ -46,7 +46,7 @@ export const StageSelectView: React.FC<StageSelectViewProps> = ({
 
   const [selectedTier, setSelectedTier] = useState<StageTierNumber>(defaultTier);
 
-  const stats = useMemo(() => getStageSummaryStats(records), [records]);
+  const stats = useMemo(() => getStageSummaryStats(records, STAGES), [records]);
   const tierInfo = STAGE_TIERS.find((t) => t.tier === selectedTier) ?? STAGE_TIERS[0];
   const tierStages = useMemo(
     () => STAGES.filter((s) => s.tier === selectedTier),
@@ -234,7 +234,10 @@ export const StageSelectView: React.FC<StageSelectViewProps> = ({
                     ) : best ? (
                       <>
                         <span className="text-[10px] font-bold text-teal-900 tabular-nums">
-                          {toPersianNumber(best.bestMoves)} حرکت
+                          {toPersianNumber(best.bestMoves)}ح
+                          {typeof best.bestTimeSeconds === 'number'
+                            ? `·${formatDuration(best.bestTimeSeconds)}`
+                            : ''}
                         </span>
                         <Star className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0" />
                       </>
@@ -287,6 +290,9 @@ export const StageSelectView: React.FC<StageSelectViewProps> = ({
                       </div>
                       <span className="text-[11px] font-bold text-teal-900 tabular-nums truncate">
                         {toPersianNumber(best.bestMoves)} حرکت
+                        {typeof best.bestTimeSeconds === 'number'
+                          ? ` · ${formatDuration(best.bestTimeSeconds)}`
+                          : ''}
                       </span>
                     </>
                   ) : isUnlocked ? (
