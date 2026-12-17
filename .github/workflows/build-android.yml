@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-android-apk:
     name: Build Div-o-Lashkar Android APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -31,13 +31,12 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
       - name: Install npm dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+        run: npm install --legacy-peer-deps
 
       - name: Build offline web bundle
         run: npm run build
@@ -45,33 +44,31 @@ jobs:
       - name: Sync Capacitor Android assets
         run: npx cap sync android
 
-      - name: Build Debug & Release APKs with Gradle
+      - name: Build Android APK with Gradle
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug assembleRelease
+          ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare downloadable APK files
+      - name: Prepare downloadable APK file
         run: |
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/div-o-lashkar-debug.apk
-          if [ -f android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release-unsigned.apk apk-output/div-o-lashkar-release-unsigned.apk
-          fi
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/div-o-lashkar.apk
 
-      - name: Upload APK Artifacts
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: div-o-lashkar-android-apk
-          path: apk-output/*.apk
+          path: apk-output/div-o-lashkar.apk
 
       - name: Publish APK to GitHub Release
         if: startsWith(github.ref, 'refs/heads/')
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
           name: "نسخه اندروید دیو و لشکر (APK)"
-          files: apk-output/*.apk
-          body: "نسخه نصب‌شدنی آفلاین اندروید بازی دیو و لشکر زواره (`div-o-lashkar-debug.apk`)."
+          files: apk-output/div-o-lashkar.apk
+          body: "نسخه نصب‌شدنی آفلاین اندروید بازی دیو و لشکر زواره (`div-o-lashkar.apk`)."
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

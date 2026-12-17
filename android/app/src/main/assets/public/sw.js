@@ -87,7 +87,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "788b55760aca43edbde8f7c5e947f648"
   }, {
     "url": "index.html",
-    "revision": "3ee9bba20168c9a1566f439a9b7455f5"
+    "revision": "1dab8f0ee19a80cc069bed38328cfa0b"
   }, {
     "url": "icon.svg",
     "revision": "4240cf878422535ae351d644627a1f1f"
@@ -197,10 +197,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/vazirmatn-arabic-400-normal-C4W5XURk.woff",
     "revision": null
   }, {
-    "url": "assets/index-tAsohHxp.js",
+    "url": "assets/index-lMeoERuB.js",
     "revision": null
   }, {
-    "url": "assets/index-QeVZQ_rd.css",
+    "url": "assets/index-BGztPPuG.css",
     "revision": null
   }, {
     "url": "assets/div_lashkar_splash_1797417519076-BpZuEJpq.jpg",
