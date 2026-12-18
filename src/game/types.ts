@@ -1,6 +1,6 @@
 export type PlayerSide = 'lashkar' | 'div';
 
-export type GameMode = 'local' | 'ai' | 'stages';
+export type GameMode = 'local' | 'ai' | 'stages' | 'online';
 
 export type AIDifficulty = 'easy' | 'medium' | 'hard';
 
@@ -24,7 +24,11 @@ export interface Move {
   capturedAt?: Coord;
 }
 
-export type WinReason = 'div_trapped' | 'lashkar_depleted' | 'lashkar_blocked';
+export type WinReason =
+  | 'div_trapped'
+  | 'lashkar_depleted'
+  | 'lashkar_blocked'
+  | 'opponent_forfeit';
 
 export interface GameState {
   board: Board;

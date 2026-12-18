@@ -14,7 +14,17 @@ import {
 import { countRemainingLashkar, toPersianNumber } from '../game/engine';
 import { formatDuration, formatScore, getStageTimeLimits } from '../game/records';
 import { StageDefinition } from '../game/stages';
-import { GameMode, GameState } from '../game/types';
+import { GameMode, GameState, PlayerSide } from '../game/types';
+
+export interface OnlineMatchSummary {
+  mySide: PlayerSide;
+  opponentName: string;
+  opponentRating: number;
+  myNewRating?: number;
+  ratingDelta?: number;
+  isWinner: boolean;
+  wasForfeit: boolean;
+}
 
 interface GameOverModalProps {
   mode: GameMode;
@@ -28,7 +38,9 @@ interface GameOverModalProps {
   isNewRecord: boolean;
   stageStars: 1 | 2 | 3 | null;
   recordScore: number | null;
+  onlineSummary?: OnlineMatchSummary | null;
   onRestart: () => void;
+  onFindNewOnlineMatch?: () => void;
   onNextStage: () => void;
   onOpenStageList: () => void;
   onOpenLeaderboard: () => void;
@@ -47,7 +59,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   isNewRecord,
   stageStars,
   recordScore,
+  onlineSummary,
   onRestart,
+  onFindNewOnlineMatch,
   onNextStage,
   onOpenStageList,
   onOpenLeaderboard,
@@ -210,6 +224,123 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             >
               <Layers className="w-4 h-4" />
               <span>فهرست ۵۰ مرحله</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Online Match UI
+  if (mode === 'online' && onlineSummary) {
+    const delta = onlineSummary.ratingDelta ?? 0;
+    const deltaText =
+      delta > 0
+        ? `+${toPersianNumber(delta)}`
+        : delta < 0
+        ? `-${toPersianNumber(Math.abs(delta))}`
+        : toPersianNumber(0);
+
+    const onlineReason = onlineSummary.wasForfeit
+      ? onlineSummary.isWinner
+        ? `حریف (${onlineSummary.opponentName}) بازی را ترک کرد و پیروزی به نام شما ثبت شد.`
+        : 'شما بازی را ترک کردید و پیروزی برای حریف ثبت شد.'
+      : gameState.winReason === 'div_trapped'
+      ? 'هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی باقی نماند.'
+      : gameState.winReason === 'lashkar_depleted'
+      ? `تعداد مهره‌های لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره).`
+      : 'هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.';
+
+    return (
+      <div
+        dir="rtl"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/55 backdrop-blur-[2px]"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="game-over-title"
+      >
+        <div className="animate-panel-enter w-full max-w-md rounded-3xl bg-[#FAF6EE] border border-stone-900/15 shadow-2xl p-6 sm:p-7 text-center">
+          <div
+            className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-3 ${
+              onlineSummary.isWinner
+                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                : 'bg-red-100 text-red-800 border border-red-300'
+            }`}
+          >
+            {onlineSummary.isWinner ? (
+              <Trophy className="w-7 h-7" />
+            ) : onlineSummary.mySide === 'lashkar' ? (
+              <Shield className="w-7 h-7" />
+            ) : (
+              <Flame className="w-7 h-7" />
+            )}
+          </div>
+
+          <div className="text-xs font-bold text-teal-900">
+            مسابقه آنلاین · حریف: {onlineSummary.opponentName} (رتبه{' '}
+            {toPersianNumber(onlineSummary.opponentRating)})
+          </div>
+
+          <h2 id="game-over-title" className="mt-1 font-display-fa text-3xl font-bold text-stone-900">
+            {onlineSummary.isWinner ? 'پیروزی در نبرد آنلاین!' : 'پایان مسابقه آنلاین'}
+          </h2>
+
+          <p className="mt-2.5 text-sm leading-6 text-stone-700">{onlineReason}</p>
+
+          <div className="mt-5 grid grid-cols-3 gap-2 py-3.5 border-y border-stone-900/10 text-[11px]">
+            <div>
+              <div className="text-stone-500">تغییر امتیاز</div>
+              <div
+                dir="ltr"
+                className={`mt-1 text-lg font-extrabold tabular-nums ${
+                  delta >= 0 ? 'text-teal-900' : 'text-red-800'
+                }`}
+              >
+                {deltaText}
+              </div>
+            </div>
+            <div>
+              <div className="text-stone-500">رتبه جدید شما</div>
+              <div className="mt-1 text-lg font-extrabold text-amber-900 tabular-nums">
+                {onlineSummary.myNewRating !== undefined
+                  ? formatScore(onlineSummary.myNewRating)
+                  : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-stone-500">تعداد حرکات</div>
+              <div className="mt-1 text-lg font-extrabold text-stone-900 tabular-nums">
+                {toPersianNumber(gameState.moveCount)}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-col gap-2.5">
+            {onFindNewOnlineMatch && (
+              <button
+                type="button"
+                onClick={onFindNewOnlineMatch}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-semibold text-sm transition-all cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>جستجوی حریف جدید</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenLeaderboard}
+              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-amber-700/25 bg-amber-50 hover:bg-amber-100/80 active:scale-[0.98] text-amber-900 font-semibold text-sm transition-all cursor-pointer"
+            >
+              <Trophy className="w-4 h-4 text-amber-700" />
+              <span>جدول رتبه‌بندی آنلاین</span>
+            </button>
+            <button
+              type="button"
+              onClick={onBackToMenu}
+              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 active:scale-[0.98] text-stone-800 font-semibold text-sm transition-all cursor-pointer"
+            >
+              <Home className="w-4 h-4" />
+              <span>بازگشت به منوی اصلی</span>
             </button>
           </div>
         </div>

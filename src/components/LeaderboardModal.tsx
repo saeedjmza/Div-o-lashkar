@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Award, Clock, Flame, Medal, Shield, Star, Trophy, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Award, Clock, Flame, Globe, Loader2, Medal, RefreshCw, Shield, Star, Trophy, WifiOff, X } from 'lucide-react';
 import {
   formatDuration,
   formatScore,
@@ -11,11 +11,14 @@ import {
 import { STAGE_TIERS, STAGES, StageTierNumber } from '../game/stages';
 import { toPersianNumber } from '../game/engine';
 import { AIDifficulty, RecordsStore } from '../game/types';
+import { SupabasePlayerRow } from '../services/authProfile';
+import { getLeaderboard } from '../services/onlineGame';
 
 interface LeaderboardModalProps {
   isOpen: boolean;
-  initialTab?: 'stages' | 'competitive';
+  initialTab?: 'stages' | 'competitive' | 'online';
   records: RecordsStore;
+  currentPlayerId?: string;
   onClose: () => void;
 }
 
@@ -29,11 +32,34 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   isOpen,
   initialTab = 'stages',
   records,
+  currentPlayerId,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<'stages' | 'competitive'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'stages' | 'competitive' | 'online'>(initialTab);
   const [tierFilter, setTierFilter] = useState<'all' | StageTierNumber>('all');
   const [compFilter, setCompFilter] = useState<'all' | 'ai_lashkar' | 'ai_div' | 'local'>('all');
+  const [onlineRows, setOnlineRows] = useState<SupabasePlayerRow[]>([]);
+  const [onlineLoading, setOnlineLoading] = useState(false);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+
+  const loadOnlineLeaderboard = async () => {
+    setOnlineLoading(true);
+    setOnlineError(null);
+    const res = await getLeaderboard(25);
+    if (!res.ok) {
+      setOnlineError(res.error ?? 'دریافت جدول آنلاین امکان‌پذیر نیست.');
+      setOnlineRows([]);
+    } else {
+      setOnlineRows(res.players);
+    }
+    setOnlineLoading(false);
+  };
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'online') {
+      void loadOnlineLeaderboard();
+    }
+  }, [isOpen, activeTab]);
 
   const stageStats = useMemo(() => getStageSummaryStats(records, STAGES), [records]);
 
@@ -93,35 +119,132 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
           </div>
 
           {/* Primary Tabs */}
-          <div className="mt-3 w-full grid grid-cols-2 p-1 rounded-xl bg-stone-900/6 border border-stone-900/10">
+          <div className="mt-3 w-full grid grid-cols-3 p-1 rounded-xl bg-stone-900/6 border border-stone-900/10">
             <button
               type="button"
               onClick={() => setActiveTab('stages')}
-              className={`min-h-[42px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[40px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'stages'
                   ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
                   : 'text-stone-600 hover:text-stone-900'
               }`}
             >
-              رکوردهای بازی مرحله‌ای
+              بازی مرحله‌ای
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('competitive')}
-              className={`min-h-[42px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[40px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'competitive'
                   ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
                   : 'text-stone-600 hover:text-stone-900'
               }`}
             >
-              برترین رکوردهای رقابتی
+              رکوردهای آفلاین
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('online')}
+              className={`min-h-[40px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 ${
+                activeTab === 'online'
+                  ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+              <span>رتبه‌بندی آنلاین</span>
             </button>
           </div>
         </div>
 
         {/* Body */}
         <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
-          {activeTab === 'stages' ? (
+          {activeTab === 'online' ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-stone-600">
+                  رتبه‌بندی بازیکنان آنلاین بر اساس امتیاز Elo در سرور Supabase
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void loadOnlineLeaderboard()}
+                  disabled={onlineLoading}
+                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-900/15 bg-white text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${onlineLoading ? 'animate-spin' : ''}`} />
+                  <span>بروزرسانی</span>
+                </button>
+              </div>
+
+              {onlineLoading ? (
+                <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-8 text-center space-y-2">
+                  <Loader2 className="w-7 h-7 text-teal-800 animate-spin mx-auto" />
+                  <p className="text-xs text-stone-600">در حال دریافت رتبه‌بندی آنلاین...</p>
+                </div>
+              ) : onlineError ? (
+                <div className="rounded-2xl bg-amber-50/90 border border-amber-300/70 p-6 text-center space-y-2">
+                  <WifiOff className="w-8 h-8 text-amber-800 mx-auto" />
+                  <p className="text-sm font-bold text-stone-900">جدول آنلاین در دسترس نیست</p>
+                  <p className="text-xs text-stone-700 leading-5">{onlineError}</p>
+                </div>
+              ) : onlineRows.length === 0 ? (
+                <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-6 text-center space-y-2">
+                  <Globe className="w-8 h-8 text-teal-800 mx-auto" />
+                  <p className="text-sm font-semibold text-stone-800">
+                    هنوز بازیکنی در جدول آنلاین ثبت نشده است.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {onlineRows.map((p, idx) => {
+                    const isSelf = currentPlayerId === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 border ${
+                          isSelf
+                            ? 'bg-teal-50/90 border-teal-700/40'
+                            : 'bg-white/80 border-stone-900/10'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 tabular-nums ${
+                              idx === 0
+                                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                : idx === 1
+                                ? 'bg-stone-200 text-stone-700'
+                                : idx === 2
+                                ? 'bg-orange-100 text-orange-800'
+                                : 'bg-stone-100 text-stone-600'
+                            }`}
+                          >
+                            {idx < 3 ? <Medal className="w-4 h-4" /> : toPersianNumber(idx + 1)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-stone-900 truncate">
+                              {p.username} {isSelf ? '· شما' : ''}
+                            </div>
+                            <div className="text-[11px] text-stone-500 tabular-nums">
+                              {toPersianNumber(p.wins)} برد · {toPersianNumber(p.losses)} باخت ·{' '}
+                              {toPersianNumber(p.puzzles_solved)} معما
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-left shrink-0 tabular-nums">
+                          <div className="text-sm font-extrabold text-amber-900">
+                            {formatScore(p.rating)}
+                          </div>
+                          <div className="text-[10px] text-stone-500">رتبه Elo</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : activeTab === 'stages' ? (
             <>
               {/* Stage Summary Stats */}
               <div className="grid grid-cols-3 gap-2.5">

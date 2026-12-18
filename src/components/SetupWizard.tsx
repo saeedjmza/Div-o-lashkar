@@ -5,15 +5,23 @@ import {
   ArrowRight,
   BookOpen,
   Bot,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
   Flame,
+  Globe,
   Landmark,
   Layers,
   Play,
+  RefreshCw,
   Shield,
   Trophy,
   Users,
+  WifiOff,
 } from 'lucide-react';
 import { AIDifficulty, GameMode, PlayerSide } from '../game/types';
+import { PlayerProfile, deriveSyncStatus } from '../services/authProfile';
+import { AvatarBadge } from './AvatarBadge';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ZavarehBackdrop } from './ZavarehBackdrop';
 
@@ -27,6 +35,8 @@ interface SetupWizardProps {
   player1Name: string;
   player2Name: string;
   player1Side: PlayerSide;
+  profile: PlayerProfile;
+  isProfileSyncing: boolean;
   onStepChange: (step: SetupStep) => void;
   onModeChange: (mode: GameMode) => void;
   onHumanSideChange: (side: PlayerSide) => void;
@@ -34,6 +44,8 @@ interface SetupWizardProps {
   onPlayer1NameChange: (name: string) => void;
   onPlayer2NameChange: (name: string) => void;
   onSwapTwoPlayerSides: () => void;
+  onOpenProfile: () => void;
+  onOpenOnlinePlay: () => void;
   onOpenRules: () => void;
   onOpenAboutZavareh: () => void;
   onOpenLeaderboard: () => void;
@@ -74,6 +86,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   player1Name,
   player2Name,
   player1Side,
+  profile,
+  isProfileSyncing,
   onStepChange,
   onModeChange,
   onHumanSideChange,
@@ -81,6 +95,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   onPlayer1NameChange,
   onPlayer2NameChange,
   onSwapTwoPlayerSides,
+  onOpenProfile,
+  onOpenOnlinePlay,
   onOpenRules,
   onOpenAboutZavareh,
   onOpenLeaderboard,
@@ -91,6 +107,15 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [splashFailed, setSplashFailed] = useState(false);
 
   const player2Side: PlayerSide = player1Side === 'lashkar' ? 'div' : 'lashkar';
+  const syncStatus = deriveSyncStatus(profile, isProfileSyncing);
+
+  const renderSyncIcon = () => {
+    if (syncStatus === 'syncing') return <RefreshCw className="w-3 h-3 text-amber-300 animate-spin shrink-0" />;
+    if (syncStatus === 'synced') return <CheckCircle2 className="w-3 h-3 text-emerald-300 shrink-0" />;
+    if (syncStatus === 'idle') return <Cloud className="w-3 h-3 text-teal-200 shrink-0" />;
+    if (syncStatus === 'offline') return <CloudOff className="w-3 h-3 text-amber-200 shrink-0" />;
+    return <WifiOff className="w-3 h-3 text-stone-300 shrink-0" />;
+  };
 
   if (step === 'splash') {
     return (
@@ -99,7 +124,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
         <div
           className="animate-panel-enter relative w-full max-h-full rounded-3xl bg-[#FAF6EE]/95 backdrop-blur-sm border border-amber-900/18 shadow-[0_24px_60px_-18px_rgba(45,28,16,0.34)] flex flex-col overflow-hidden"
-          style={{ maxWidth: 'min(36rem, max(18rem, calc(46dvh * 4 / 3)))' }}
+          style={{ maxWidth: 'min(36rem, max(17.5rem, calc(41dvh * 4 / 3)))' }}
         >
           {/* Full Uncropped 4:3 Rectangular Splash Artwork Matching Card Width */}
           <div className="relative w-full aspect-[4/3] overflow-hidden shrink-0 bg-[#24160e]">
@@ -163,6 +188,23 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 بازی فکری و بومی شهر تاریخی زواره
               </p>
             </div>
+
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              aria-label="پروفایل و حساب آنلاین"
+              className="min-h-[40px] inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl bg-white/10 hover:bg-white/18 active:scale-95 border border-amber-300/30 text-amber-50 transition-all cursor-pointer shrink-0 max-w-[140px] sm:max-w-[180px]"
+            >
+              <AvatarBadge
+                avatarId={profile.avatarId}
+                sizeClass="w-7 h-7"
+                className="rounded-lg border-amber-300/60"
+              />
+              <span className="text-[11px] sm:text-xs font-semibold truncate">
+                {profile.username || 'پروفایل'}
+              </span>
+              {renderSyncIcon()}
+            </button>
           </div>
 
           {/* Startup Actions */}
@@ -179,10 +221,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               <button
                 type="button"
                 onClick={() => onStepChange('mode')}
-                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-bold text-sm sm:text-base shadow-md transition-all cursor-pointer"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-bold text-sm sm:text-base shadow-md transition-all cursor-pointer"
               >
                 <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
                 <span>شروع بازی</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenOnlinePlay}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#24160e] hover:bg-[#341f14] active:scale-[0.98] border border-amber-500/35 text-amber-100 font-bold text-xs sm:text-sm shadow-sm transition-all cursor-pointer"
+              >
+                <Globe className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>بازی آنلاین (حریف تصادفی)</span>
               </button>
 
               <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
@@ -264,17 +315,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               مرحله {currentStepNumber === 1 ? '۱' : currentStepNumber === 2 ? '۲' : '۳'} از{' '}
               {totalSteps === 3 ? '۳' : '۲'}
             </span>
-            <div className="w-7 h-7 rounded-full overflow-hidden border border-amber-700/45 bg-[#362116] shrink-0">
-              {!logoFailed && (
-                <img
-                  src={LOGO_URL}
-                  alt="لوگوی دیو و لشکر"
-                  referrerPolicy="no-referrer"
-                  onError={() => setLogoFailed(true)}
-                  className="w-full h-full object-cover"
-                />
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              aria-label="پروفایل و حساب آنلاین"
+              className="min-h-[36px] inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-xl border border-amber-900/20 bg-[#FAF6EE] hover:bg-amber-50 active:scale-95 text-xs font-semibold text-stone-800 transition-all cursor-pointer max-w-[130px]"
+            >
+              <AvatarBadge
+                avatarId={profile.avatarId}
+                sizeClass="w-6 h-6"
+                className="rounded-lg"
+              />
+              <span className="truncate">{profile.username || 'پروفایل'}</span>
+            </button>
           </div>
         </div>
 
@@ -373,12 +426,40 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     </div>
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => onModeChange('online')}
+                  className={`w-full text-right p-3 sm:p-4 rounded-2xl border-2 transition-all cursor-pointer active:scale-[0.99] flex items-center gap-3 min-w-0 ${
+                    mode === 'online'
+                      ? 'border-[#24160e] bg-[#24160e]/8 shadow-sm'
+                      : 'border-stone-900/12 bg-white/65 hover:border-stone-900/25'
+                  }`}
+                >
+                  <div
+                    className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                      mode === 'online' ? 'bg-[#24160e] text-amber-300' : 'bg-stone-200/80 text-stone-700'
+                    }`}
+                  >
+                    <Globe className="w-5 h-5 sm:w-6 sm:h-6" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-sm sm:text-base text-stone-900">
+                      بازی آنلاین (حریف تصادفی)
+                    </div>
+                    <div className="mt-0.5 text-[11px] sm:text-xs leading-4 text-stone-600">
+                      رقابت نوبتی زنده با بازیکنان واقعی و رتبه‌بندی Elo
+                    </div>
+                  </div>
+                </button>
               </div>
 
               <button
                 type="button"
                 onClick={() => {
-                  if (mode === 'stages') {
+                  if (mode === 'online') {
+                    onOpenOnlinePlay();
+                  } else if (mode === 'stages') {
                     onOpenStages();
                   } else {
                     onStepChange('players');
@@ -386,7 +467,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 }}
                 className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-bold text-sm sm:text-base transition-all cursor-pointer"
               >
-                <span>{mode === 'stages' ? 'ورود به فهرست ۵۰ مرحله' : 'مرحله بعد: نام و نقش'}</span>
+                <span>
+                  {mode === 'online'
+                    ? 'جستجوی حریف آنلاین'
+                    : mode === 'stages'
+                    ? 'ورود به فهرست ۵۰ مرحله'
+                    : 'مرحله بعد: نام و نقش'}
+                </span>
                 <ArrowLeft className="w-4 h-4" />
               </button>
             </div>

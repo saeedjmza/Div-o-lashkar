@@ -75,7 +75,10 @@ jobs:
       - name: Install npm dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build offline web bundle
+      - name: Build offline and online-ready web bundle
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL || 'https://fvjexytfxvtctqucazhz.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY || 'sb_publishable_uAny_wnWun5pBy8MrTVy1Q_t7WCHFDb' }}
         run: npm run build
 
       - name: Sync Capacitor Android assets
@@ -96,8 +99,10 @@ jobs:
             rm -f /tmp/debug-raw.p12
             keytool -list -keystore app/debug.keystore -storepass android
           fi
-          VERSION_CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
-          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER:-1}"
+          VERSION_CODE=$((200 + ${GITHUB_RUN_NUMBER:-1}))
+          VERSION_NAME="1.1.${GITHUB_RUN_NUMBER:-1}"
+          echo "APP_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
           ./gradlew assembleDebug --no-daemon --stacktrace \
             -PAPP_VERSION_CODE="${VERSION_CODE}" \
             -PAPP_VERSION_NAME="${VERSION_NAME}"
@@ -109,24 +114,25 @@ jobs:
       - name: Prepare downloadable APK file
         run: |
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/div-o-lashkar.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "apk-output/div-o-lashkar-v${APP_VERSION_NAME}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: div-o-lashkar-android-apk
-          path: apk-output/div-o-lashkar.apk
+          name: div-o-lashkar-v${{ env.APP_VERSION_NAME }}-apk
+          path: apk-output/div-o-lashkar-v${{ env.APP_VERSION_NAME }}.apk
 
-      - name: Publish APK to GitHub Release
-        if: startsWith(github.ref, 'refs/heads/')
-        continue-on-error: true
+      - name: Publish APK as New GitHub Release
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest apk-output/div-o-lashkar.apk --clobber
-          else
-            gh release create android-latest apk-output/div-o-lashkar.apk \
-              --title "نسخه اندروید دیو و لشکر (APK)" \
-              --notes "نسخه نصب‌شدنی آفلاین اندروید بازی دیو و لشکر زواره (div-o-lashkar.apk)."
+          RELEASE_TAG="v${APP_VERSION_NAME}"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            RELEASE_TAG="${RELEASE_TAG}-r${GITHUB_RUN_ATTEMPT:-1}-$(date +%s)"
           fi
+          gh release create "${RELEASE_TAG}" "apk-output/div-o-lashkar-v${APP_VERSION_NAME}.apk" \
+            --target "${GITHUB_SHA}" \
+            --title "دیو و لشکر نسخه ${APP_VERSION_NAME}" \
+            --notes "نسخه جدید بازی دیو و لشکر زواره (کد نسخه ${APP_VERSION_CODE}) با پشتیبانی ۱۰۰٪ آفلاین، پروفایل کاربری، بازی آنلاین نوبتی و جدول رتبه‌بندی Elo متصل به Supabase."
+

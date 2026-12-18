@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Clock,
   Flame,
+  Globe,
   Home,
   Landmark,
   Layers,
@@ -13,15 +14,19 @@ import {
   Shield,
   Trophy,
   Undo2,
+  User,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { AboutZavarehPanel } from './components/AboutZavarehPanel';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { GameBoard } from './components/GameBoard';
-import { GameOverModal } from './components/GameOverModal';
+import { GameOverModal, OnlineMatchSummary } from './components/GameOverModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
+import { OnlineLobbyPhase, OnlineMatchmakingModal } from './components/OnlineMatchmakingModal';
+import { ProfileModal } from './components/ProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RulesPanel } from './components/RulesPanel';
 import { SetupStep, SetupWizard } from './components/SetupWizard';
@@ -52,6 +57,26 @@ import {
   PlayerSide,
   RecordsStore,
 } from './game/types';
+import {
+  PlayerProfile,
+  loadPlayerProfile,
+  persistPlayerProfile,
+  recordMatchOutcome,
+  saveAndSyncPlayerProfile,
+  switchToNewGuestAccount,
+} from './services/authProfile';
+import {
+  OnlineMatchRecord,
+  OnlinePlayerSummary,
+  fetchPlayerSummary,
+  findOrCreateMatch,
+  getMyOnlineSide,
+  leaveOrForfeitMatch,
+  matchRecordToGameState,
+  submitMove,
+  subscribeToMatch,
+} from './services/onlineGame';
+import { isNetworkOnline, isSupabaseConfigured } from './services/supabaseClient';
 
 const LOGO_URL = '/pwa-192x192.png';
 
@@ -103,6 +128,18 @@ export default function App() {
   const [player1Side, setPlayer1Side] = useState<PlayerSide>('lashkar');
 
   const [records, setRecords] = useState<RecordsStore>(() => loadRecords());
+  const [profile, setProfile] = useState<PlayerProfile>(() =>
+    loadPlayerProfile(loadRecords(), initialPrefs.player1Name ?? '')
+  );
+  const [isProfileOpen, setIsProfileOpen] = useState<boolean>(false);
+  const [isProfileSyncing, setIsProfileSyncing] = useState<boolean>(false);
+  const [profileFeedback, setProfileFeedback] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+    suggestions?: string[];
+  } | null>(null);
+  const [, setNetworkTick] = useState<number>(0);
+
   const [activeStage, setActiveStage] = useState<StageDefinition | null>(null);
   const [showStageHint, setShowStageHint] = useState<boolean>(false);
   const [lastWinMeta, setLastWinMeta] = useState<{
@@ -122,7 +159,7 @@ export default function App() {
   const [activeInfoDialog, setActiveInfoDialog] = useState<'rules' | 'zavareh' | null>(null);
   const [leaderboardState, setLeaderboardState] = useState<{
     open: boolean;
-    tab: 'stages' | 'competitive';
+    tab: 'stages' | 'competitive' | 'online';
   }>({ open: false, tab: 'stages' });
   const [pendingConfirmAction, setPendingConfirmAction] = useState<
     'restart' | 'home' | 'menu' | 'stages' | null
@@ -130,7 +167,80 @@ export default function App() {
   const [sidebarTab, setSidebarTab] = useState<'rules' | 'zavareh'>('rules');
   const [logoFailed, setLogoFailed] = useState<boolean>(false);
 
+  // Online multiplayer state
+  const [onlineMatch, setOnlineMatch] = useState<OnlineMatchRecord | null>(null);
+  const [onlineOpponent, setOnlineOpponent] = useState<OnlinePlayerSummary | null>(null);
+  const [onlineLobbyOpen, setOnlineLobbyOpen] = useState<boolean>(false);
+  const [onlineLobbyPhase, setOnlineLobbyPhase] = useState<OnlineLobbyPhase>('idle');
+  const [onlineLobbyError, setOnlineLobbyError] = useState<string | null>(null);
+  const [onlineLobbySuggestions, setOnlineLobbySuggestions] = useState<string[] | undefined>(undefined);
+  const [onlineConnectionState, setOnlineConnectionState] = useState<
+    'connected' | 'reconnecting' | 'error'
+  >('connected');
+  const [isSubmittingOnlineMove, setIsSubmittingOnlineMove] = useState<boolean>(false);
+  const [onlineMoveError, setOnlineMoveError] = useState<string | null>(null);
+
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const profileRef = useRef<PlayerProfile>(profile);
+  const recordsRef = useRef<RecordsStore>(records);
+  const onlineMatchRef = useRef<OnlineMatchRecord | null>(null);
+  const onlineOpponentRef = useRef<OnlinePlayerSummary | null>(null);
+  const onlineProfileSyncedMatchIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  useEffect(() => {
+    recordsRef.current = records;
+  }, [records]);
+
+  useEffect(() => {
+    onlineMatchRef.current = onlineMatch;
+  }, [onlineMatch]);
+
+  useEffect(() => {
+    onlineOpponentRef.current = onlineOpponent;
+  }, [onlineOpponent]);
+
+  const silentBackgroundSync = useCallback(
+    async (targetProfile: PlayerProfile, targetRecords: RecordsStore) => {
+      if (!isSupabaseConfigured() || !isNetworkOnline() || !targetProfile.username.trim()) {
+        return;
+      }
+      setIsProfileSyncing(true);
+      try {
+        const res = await saveAndSyncPlayerProfile(targetProfile, {
+          records: targetRecords,
+        });
+        if (res.synced) {
+          setProfile(res.profile);
+        }
+      } finally {
+        setIsProfileSyncing(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setNetworkTick((t) => t + 1);
+      if (profileRef.current.pendingSync && profileRef.current.username.trim()) {
+        void silentBackgroundSync(profileRef.current, recordsRef.current);
+      }
+    };
+    const handleOffline = () => {
+      setNetworkTick((t) => t + 1);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [silentBackgroundSync]);
 
   useEffect(() => {
     try {
@@ -165,7 +275,27 @@ export default function App() {
     ((mode === 'ai' && gameState.turn === aiSide) ||
       (mode === 'stages' && gameState.turn === 'div'));
 
+  const myOnlineSide = useMemo(
+    () => (onlineMatch ? getMyOnlineSide(onlineMatch, profile.id) : null),
+    [onlineMatch, profile.id]
+  );
+
+  const isMyOnlineTurn =
+    mode === 'online' &&
+    screen === 'playing' &&
+    Boolean(onlineMatch) &&
+    onlineMatch?.status === 'playing' &&
+    !gameState.winner &&
+    myOnlineSide === gameState.turn;
+
+  const isBoardLockedForOnline =
+    mode === 'online' && (!isMyOnlineTurn || isSubmittingOnlineMove);
+
   const lashkarName = useMemo(() => {
+    if (mode === 'online') {
+      if (myOnlineSide === 'lashkar') return profile.username.trim() || 'شما';
+      return onlineOpponent?.username || 'حریف آنلاین';
+    }
     if (mode === 'stages') return player1Name.trim() || 'شما';
     if (mode === 'ai') {
       if (humanSide === 'lashkar') return player1Name.trim() || 'شما';
@@ -174,9 +304,23 @@ export default function App() {
     const p1 = player1Name.trim() || 'بازیکن اول';
     const p2 = player2Name.trim() || 'بازیکن دوم';
     return player1Side === 'lashkar' ? p1 : p2;
-  }, [mode, humanSide, difficulty, player1Name, player2Name, player1Side]);
+  }, [
+    mode,
+    myOnlineSide,
+    profile.username,
+    onlineOpponent,
+    humanSide,
+    difficulty,
+    player1Name,
+    player2Name,
+    player1Side,
+  ]);
 
   const divName = useMemo(() => {
+    if (mode === 'online') {
+      if (myOnlineSide === 'div') return profile.username.trim() || 'شما';
+      return onlineOpponent?.username || 'حریف آنلاین';
+    }
     if (mode === 'stages') return 'مدافع مرحله';
     if (mode === 'ai') {
       if (humanSide === 'div') return player1Name.trim() || 'شما';
@@ -185,7 +329,17 @@ export default function App() {
     const p1 = player1Name.trim() || 'بازیکن اول';
     const p2 = player2Name.trim() || 'بازیکن دوم';
     return player1Side === 'div' ? p1 : p2;
-  }, [mode, humanSide, difficulty, player1Name, player2Name, player1Side]);
+  }, [
+    mode,
+    myOnlineSide,
+    profile.username,
+    onlineOpponent,
+    humanSide,
+    difficulty,
+    player1Name,
+    player2Name,
+    player1Side,
+  ]);
 
   const remainingLashkar = useMemo(
     () => countRemainingLashkar(gameState.board),
@@ -198,13 +352,29 @@ export default function App() {
   }, [mode, activeStage]);
 
   const legalMovesFromSelected = useMemo<Move[]>(() => {
-    if (!selected || gameState.winner || stageFailedByMoveLimit || isAITurn) return [];
+    if (
+      !selected ||
+      gameState.winner ||
+      stageFailedByMoveLimit ||
+      isAITurn ||
+      isBoardLockedForOnline
+    ) {
+      return [];
+    }
     return getLegalMovesForCell(gameState.board, gameState.turn, selected);
-  }, [selected, gameState.board, gameState.turn, gameState.winner, stageFailedByMoveLimit, isAITurn]);
+  }, [
+    selected,
+    gameState.board,
+    gameState.turn,
+    gameState.winner,
+    stageFailedByMoveLimit,
+    isAITurn,
+    isBoardLockedForOnline,
+  ]);
 
   // Close dropdown or modals on outside click / Escape key
   useEffect(() => {
-    if (!isDropdownOpen && !activeInfoDialog && !leaderboardState.open) return;
+    if (!isDropdownOpen && !activeInfoDialog && !leaderboardState.open && !isProfileOpen) return;
 
     const handleClickOutside = (event: MouseEvent | TouchEvent) => {
       if (isDropdownOpen && dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -215,6 +385,7 @@ export default function App() {
       if (event.key === 'Escape') {
         setIsDropdownOpen(false);
         setActiveInfoDialog(null);
+        setIsProfileOpen(false);
         setLeaderboardState((prev) => ({ ...prev, open: false }));
         setPendingConfirmAction(null);
       }
@@ -228,7 +399,7 @@ export default function App() {
       document.removeEventListener('touchstart', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isDropdownOpen, activeInfoDialog, leaderboardState.open]);
+  }, [isDropdownOpen, activeInfoDialog, leaderboardState.open, isProfileOpen]);
 
   const isMatchActive =
     screen === 'playing' &&
@@ -236,6 +407,8 @@ export default function App() {
     !stageFailedByMoveLimit &&
     !pendingConfirmAction &&
     !activeInfoDialog &&
+    !isProfileOpen &&
+    !onlineLobbyOpen &&
     !leaderboardState.open;
 
   useEffect(() => {
@@ -259,15 +432,22 @@ export default function App() {
       if (mode === 'stages' && activeStage && nextState.winner === 'lashkar') {
         const movesUsed = Math.ceil(nextState.moveCount / 2);
         const duration = Math.max(1, elapsedSeconds);
-        setRecords((prevRecords) => {
-          const result = saveStageWin(prevRecords, activeStage, movesUsed, duration, player1Name);
-          setLastWinMeta({
-            isNewRecord: result.isNewBest,
-            stars: result.stars,
-            score: result.score,
-          });
-          return result.store;
+        const result = saveStageWin(records, activeStage, movesUsed, duration, player1Name);
+        setRecords(result.store);
+        setLastWinMeta({
+          isNewRecord: result.isNewBest,
+          stars: result.stars,
+          score: result.score,
         });
+
+        const totalStagesSolved = Object.keys(result.store.stageBest).length;
+        const nextProfile = recordMatchOutcome(profileRef.current, {
+          kind: 'stage-win',
+          totalStagesSolved,
+        });
+        setProfile(nextProfile);
+        void silentBackgroundSync(nextProfile, result.store);
+
         playWinSound(soundEnabled);
         return;
       }
@@ -279,27 +459,34 @@ export default function App() {
             nextState.winner === 'lashkar' ? lashkarName : divName;
           const remaining = countRemainingLashkar(nextState.board);
           const duration = Math.max(1, elapsedSeconds);
-          setRecords((prevRecords) => {
-            const result = saveCompetitiveWin(prevRecords, {
-              playerName: winnerName,
-              mode,
-              side: nextState.winner!,
-              difficulty: mode === 'ai' ? difficulty : undefined,
-              moves: nextState.moveCount,
-              durationSeconds: duration,
-              lashkarRemaining: remaining,
-              capturedCount: nextState.capturedCount,
-            });
-            setLastWinMeta({
-              isNewRecord: result.isTopRecord,
-              stars: null,
-              score: result.score,
-            });
-            return result.store;
+          const result = saveCompetitiveWin(records, {
+            playerName: winnerName,
+            mode,
+            side: nextState.winner!,
+            difficulty: mode === 'ai' ? difficulty : undefined,
+            moves: nextState.moveCount,
+            durationSeconds: duration,
+            lashkarRemaining: remaining,
+            capturedCount: nextState.capturedCount,
+          });
+          setRecords(result.store);
+          setLastWinMeta({
+            isNewRecord: result.isTopRecord,
+            stars: null,
+            score: result.score,
           });
         } else {
           setLastWinMeta({ isNewRecord: false, stars: null, score: null });
         }
+
+        if (mode === 'ai') {
+          const nextProfile = recordMatchOutcome(profileRef.current, {
+            kind: nextState.winner === humanSide ? 'ai-win' : 'ai-loss',
+          });
+          setProfile(nextProfile);
+          void silentBackgroundSync(nextProfile, records);
+        }
+
         playWinSound(soundEnabled);
         return;
       }
@@ -312,7 +499,7 @@ export default function App() {
         playMoveSound(soundEnabled);
       }
     },
-    [gameState, mode, activeStage, elapsedSeconds, player1Name, humanSide, lashkarName, divName, difficulty, soundEnabled]
+    [gameState, mode, activeStage, elapsedSeconds, records, player1Name, humanSide, lashkarName, divName, difficulty, soundEnabled, silentBackgroundSync]
   );
 
   // Trigger AI turn (competitive AI or defending Stage Div AI)
@@ -340,7 +527,267 @@ export default function App() {
     };
   }, [isAITurn, mode, activeStage, stageMovesUsed, gameState, history, aiSide, difficulty, executeMove]);
 
+  const syncOnlineOutcomeToProfile = useCallback(async (finishedMatch: OnlineMatchRecord) => {
+    if (onlineProfileSyncedMatchIdRef.current === finishedMatch.id) return;
+    onlineProfileSyncedMatchIdRef.current = finishedMatch.id;
+
+    const summary = await fetchPlayerSummary(profileRef.current.id);
+    if (summary) {
+      setProfile((prev) => {
+        const merged: PlayerProfile = {
+          ...prev,
+          rating: summary.rating,
+          wins: summary.wins,
+          losses: summary.losses,
+          puzzlesSolved: Math.max(prev.puzzlesSolved, summary.puzzles_solved),
+          pendingSync: false,
+          lastSyncedAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        persistPlayerProfile(merged);
+        return merged;
+      });
+      return;
+    }
+
+    const deltaObj = finishedMatch.rating_delta;
+    if (!deltaObj) return;
+    const pid = profileRef.current.id;
+    const isWinner = deltaObj.winner_id === pid;
+    const isLoser = deltaObj.loser_id === pid;
+    if (!isWinner && !isLoser) return;
+
+    setProfile((prev) => {
+      const nextRating = isWinner
+        ? deltaObj.winner_rating ?? prev.rating + (deltaObj.winner_delta ?? 0)
+        : deltaObj.loser_rating ?? Math.max(100, prev.rating + (deltaObj.loser_delta ?? 0));
+      const merged: PlayerProfile = {
+        ...prev,
+        rating: nextRating,
+        wins: isWinner ? prev.wins + 1 : prev.wins,
+        losses: isLoser ? prev.losses + 1 : prev.losses,
+        pendingSync: false,
+        lastSyncedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      persistPlayerProfile(merged);
+      return merged;
+    });
+  }, []);
+
+  // Subscribe to Realtime updates while waiting for opponent or playing online
+  useEffect(() => {
+    const matchId = onlineMatch?.id;
+    const shouldListen =
+      Boolean(matchId) &&
+      (onlineMatch?.status === 'waiting' ||
+        (screen === 'playing' && mode === 'online' && onlineMatch?.status === 'playing'));
+
+    if (!matchId || !shouldListen) return;
+
+    const unsubscribe = subscribeToMatch(matchId, {
+      onConnectionState: (state) => {
+        setOnlineConnectionState(state);
+      },
+      onUpdate: (updated) => {
+        const prev = onlineMatchRef.current;
+        setOnlineMatch(updated);
+
+        const opponentId =
+          updated.player_div === profileRef.current.id
+            ? updated.player_lashkar
+            : updated.player_div;
+
+        if (
+          opponentId &&
+          (!onlineOpponentRef.current || onlineOpponentRef.current.id !== opponentId)
+        ) {
+          void fetchPlayerSummary(opponentId).then((opp) => {
+            if (opp) setOnlineOpponent(opp);
+          });
+        }
+
+        // Opponent just joined our waiting room
+        if (prev?.status === 'waiting' && updated.status === 'playing') {
+          setMode('online');
+          setActiveStage(null);
+          setShowStageHint(false);
+          setLastWinMeta({ isNewRecord: false, stars: null, score: null });
+          setElapsedSeconds(0);
+          setHistory([]);
+          setSelected(null);
+          setIsAIThinking(false);
+          setIsDropdownOpen(false);
+          setOnlineMoveError(null);
+          setGameState(matchRecordToGameState(updated));
+          setOnlineLobbyOpen(false);
+          setOnlineLobbyPhase('idle');
+          setScreen('playing');
+          playMoveSound(soundEnabled);
+          return;
+        }
+
+        if (updated.status === 'playing' || updated.status === 'finished') {
+          const isNewRemoteProgress =
+            !prev ||
+            updated.move_count > prev.move_count ||
+            updated.status !== prev.status ||
+            updated.winner_id !== prev.winner_id;
+
+          if (isNewRemoteProgress) {
+            setGameState(matchRecordToGameState(updated));
+            setSelected(null);
+            setOnlineMoveError(null);
+
+            if (updated.status === 'finished') {
+              playWinSound(soundEnabled);
+              void syncOnlineOutcomeToProfile(updated);
+            } else if (prev && updated.move_count > prev.move_count) {
+              if (updated.board_state?.lastMove?.capturedAt) {
+                playCaptureSound(soundEnabled);
+              } else {
+                playMoveSound(soundEnabled);
+              }
+            }
+          }
+        }
+      },
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [
+    onlineMatch?.id,
+    onlineMatch?.status,
+    screen,
+    mode,
+    soundEnabled,
+    syncOnlineOutcomeToProfile,
+  ]);
+
+  const handleStartOnlineSearch = useCallback(
+    async (usernameOverride?: string) => {
+      setOnlineLobbySuggestions(undefined);
+      setOnlineLobbyError(null);
+
+      if (!isSupabaseConfigured() || !isNetworkOnline()) {
+        setOnlineLobbyPhase('offline');
+        setOnlineLobbyError(
+          !isSupabaseConfigured()
+            ? 'تنظیمات اتصال به سرور آنلاین در این نسخه فعال نیست؛ حالت‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت ۱۰۰٪ آفلاین در دسترس هستند.'
+            : 'اتصال اینترنت برقرار نیست؛ لطفاً اینترنت دستگاه خود را بررسی کرده و دوباره تلاش کنید.'
+        );
+        return;
+      }
+
+      let activeProfile = profileRef.current;
+      const desiredName = (usernameOverride ?? activeProfile.username).trim();
+
+      if (!desiredName || usernameOverride !== undefined) {
+        setOnlineLobbyPhase('searching');
+        const syncRes = await saveAndSyncPlayerProfile(activeProfile, {
+          username: desiredName,
+          records: recordsRef.current,
+          requireUsernameForRemote: true,
+        });
+        setProfile(syncRes.profile);
+        if (
+          syncRes.profile.username &&
+          (!player1Name.trim() || player1Name === activeProfile.username)
+        ) {
+          setPlayer1Name(syncRes.profile.username);
+        }
+        if (!syncRes.ok) {
+          setOnlineLobbyPhase(
+            syncRes.requiresUsername || syncRes.duplicateUsername ? 'need-username' : 'error'
+          );
+          setOnlineLobbyError(syncRes.error ?? 'نام کاربری معتبر نیست.');
+          setOnlineLobbySuggestions(syncRes.suggestions);
+          return;
+        }
+        activeProfile = syncRes.profile;
+      }
+
+      setOnlineLobbyPhase('searching');
+      const result = await findOrCreateMatch(activeProfile);
+      if (!result.ok || !result.data) {
+        setOnlineLobbyPhase(result.offline ? 'offline' : 'error');
+        setOnlineLobbyError(
+          result.error ?? 'جستجوی حریف آنلاین با خطا مواجه شد؛ دوباره تلاش کنید.'
+        );
+        return;
+      }
+
+      const { match, opponent } = result.data;
+      onlineProfileSyncedMatchIdRef.current = null;
+      setOnlineMatch(match);
+      setOnlineOpponent(opponent);
+      setOnlineMoveError(null);
+      setOnlineConnectionState('connected');
+
+      if (match.status === 'playing') {
+        setMode('online');
+        setActiveStage(null);
+        setShowStageHint(false);
+        setLastWinMeta({ isNewRecord: false, stars: null, score: null });
+        setElapsedSeconds(0);
+        setHistory([]);
+        setSelected(null);
+        setIsAIThinking(false);
+        setIsDropdownOpen(false);
+        setGameState(matchRecordToGameState(match));
+        setOnlineLobbyOpen(false);
+        setOnlineLobbyPhase('idle');
+        setScreen('playing');
+        playMoveSound(soundEnabled);
+      } else {
+        setOnlineLobbyPhase('waiting');
+      }
+    },
+    [player1Name, soundEnabled]
+  );
+
+  const handleOpenOnlinePlay = useCallback(() => {
+    setIsDropdownOpen(false);
+    setOnlineLobbySuggestions(undefined);
+    setOnlineLobbyError(null);
+    setOnlineLobbyOpen(true);
+
+    if (!isSupabaseConfigured() || !isNetworkOnline()) {
+      setOnlineLobbyPhase('offline');
+      setOnlineLobbyError(
+        !isSupabaseConfigured()
+          ? 'تنظیمات اتصال به سرور آنلاین در این نسخه فعال نیست؛ تمام بخش‌های آفلاین ۱۰۰٪ در دسترس هستند.'
+          : 'اتصال اینترنت برقرار نیست؛ برای بازی آنلاین اینترنت دستگاه را متصل کنید.'
+      );
+      return;
+    }
+
+    if (!profileRef.current.username.trim()) {
+      setOnlineLobbyPhase('need-username');
+      return;
+    }
+
+    void handleStartOnlineSearch();
+  }, [handleStartOnlineSearch]);
+
+  const handleCancelOnlineSearch = useCallback(async () => {
+    const waitingMatch = onlineMatchRef.current;
+    if (waitingMatch && waitingMatch.status === 'waiting') {
+      await leaveOrForfeitMatch(waitingMatch.id, profileRef.current.id, 'waiting');
+    }
+    setOnlineMatch(null);
+    setOnlineOpponent(null);
+    setOnlineLobbyOpen(false);
+    setOnlineLobbyPhase('idle');
+    setOnlineLobbyError(null);
+  }, []);
+
   const handleStartMatch = useCallback(() => {
+    setOnlineMatch(null);
+    setOnlineOpponent(null);
+    setOnlineMoveError(null);
     setActiveStage(null);
     setShowStageHint(false);
     setLastWinMeta({ isNewRecord: false, stars: null, score: null });
@@ -354,6 +801,9 @@ export default function App() {
   }, []);
 
   const handleStartStage = useCallback((stage: StageDefinition) => {
+    setOnlineMatch(null);
+    setOnlineOpponent(null);
+    setOnlineMoveError(null);
     setMode('stages');
     setActiveStage(stage);
     setShowStageHint(false);
@@ -368,6 +818,7 @@ export default function App() {
   }, []);
 
   const handleRestart = useCallback(() => {
+    if (mode === 'online') return;
     setLastWinMeta({ isNewRecord: false, stars: null, score: null });
     setElapsedSeconds(0);
     if (mode === 'stages' && activeStage) {
@@ -390,6 +841,9 @@ export default function App() {
   }, [activeStage, handleStartStage]);
 
   const handleOpenStageList = useCallback(() => {
+    setOnlineMatch(null);
+    setOnlineOpponent(null);
+    setOnlineMoveError(null);
     setIsDropdownOpen(false);
     setIsAIThinking(false);
     setSelected(null);
@@ -398,6 +852,9 @@ export default function App() {
   }, []);
 
   const handleBackToMenu = useCallback(() => {
+    setOnlineMatch(null);
+    setOnlineOpponent(null);
+    setOnlineMoveError(null);
     setIsDropdownOpen(false);
     setIsAIThinking(false);
     setSelected(null);
@@ -406,6 +863,9 @@ export default function App() {
   }, []);
 
   const handleBackToHome = useCallback(() => {
+    setOnlineMatch(null);
+    setOnlineOpponent(null);
+    setOnlineMoveError(null);
     setIsDropdownOpen(false);
     setIsAIThinking(false);
     setSelected(null);
@@ -440,12 +900,29 @@ export default function App() {
     const action = pendingConfirmAction;
     setPendingConfirmAction(null);
     if (!action) return;
+
+    const activeOnline = onlineMatchRef.current;
+    if (
+      mode === 'online' &&
+      activeOnline &&
+      activeOnline.status === 'playing' &&
+      action !== 'restart'
+    ) {
+      void leaveOrForfeitMatch(activeOnline.id, profileRef.current.id, 'playing').then((res) => {
+        if (res.data) {
+          void syncOnlineOutcomeToProfile(res.data);
+        }
+      });
+    }
+
     if (action === 'restart') handleRestart();
     else if (action === 'home') handleBackToHome();
     else if (action === 'stages') handleOpenStageList();
     else handleBackToMenu();
   }, [
     pendingConfirmAction,
+    mode,
+    syncOnlineOutcomeToProfile,
     handleRestart,
     handleBackToHome,
     handleOpenStageList,
@@ -453,7 +930,7 @@ export default function App() {
   ]);
 
   const handleUndo = () => {
-    if (history.length === 0 || isAIThinking) return;
+    if (mode === 'online' || history.length === 0 || isAIThinking) return;
 
     if (mode === 'ai' || mode === 'stages') {
       const targetSide: PlayerSide = mode === 'stages' ? 'lashkar' : humanSide;
@@ -476,11 +953,51 @@ export default function App() {
   };
 
   const handleSelectCell = (coord: Coord) => {
-    if (gameState.winner || stageFailedByMoveLimit || isAITurn) return;
+    if (gameState.winner || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline) return;
 
     if (selected) {
       const targetMove = legalMovesFromSelected.find((m) => sameCoord(m.to, coord));
       if (targetMove) {
+        if (mode === 'online' && onlineMatch) {
+          const prevState = gameState;
+          const nextState = applyMove(prevState, targetMove);
+          setGameState(nextState);
+          setSelected(null);
+          setOnlineMoveError(null);
+          setIsSubmittingOnlineMove(true);
+
+          if (nextState.winner) {
+            playWinSound(soundEnabled);
+          } else if (targetMove.capturedAt) {
+            playCaptureSound(soundEnabled);
+          } else {
+            playMoveSound(soundEnabled);
+          }
+
+          void submitMove({
+            matchId: onlineMatch.id,
+            playerId: profile.id,
+            nextState,
+            playerDivId: onlineMatch.player_div,
+            playerLashkarId: onlineMatch.player_lashkar,
+          }).then((res) => {
+            setIsSubmittingOnlineMove(false);
+            if (!res.ok || !res.data) {
+              setGameState(prevState);
+              setOnlineMoveError(
+                res.error ?? 'ارسال حرکت به سرور انجام نشد؛ لطفاً دوباره تلاش کنید.'
+              );
+              return;
+            }
+            setOnlineMatch(res.data);
+            setGameState(matchRecordToGameState(res.data));
+            if (res.data.status === 'finished') {
+              void syncOnlineOutcomeToProfile(res.data);
+            }
+          });
+          return;
+        }
+
         executeMove(targetMove);
         return;
       }
@@ -524,6 +1041,18 @@ export default function App() {
         ? `بازی به پایان رسید — ${lashkarName} دیوها را محاصره کرد.`
         : `بازی به پایان رسید — ${divName} پیروز میدان شد.`;
     }
+    if (mode === 'online') {
+      if (onlineMoveError) {
+        return onlineMoveError;
+      }
+      if (isSubmittingOnlineMove) {
+        return 'در حال ارسال حرکت به سرور...';
+      }
+      if (!isMyOnlineTurn) {
+        const oppName = onlineOpponent?.username || 'حریف';
+        return `نوبت حریف (${oppName}) است؛ منتظر حرکت بمانید...`;
+      }
+    }
     if (isAITurn || isAIThinking) {
       return `${aiSide === 'div' ? divName : lashkarName} در حال بررسی حرکت...`;
     }
@@ -551,6 +1080,11 @@ export default function App() {
     gameState.winner,
     gameState.turn,
     gameState.board,
+    mode,
+    onlineMoveError,
+    isSubmittingOnlineMove,
+    isMyOnlineTurn,
+    onlineOpponent,
     isAITurn,
     isAIThinking,
     aiSide,
@@ -558,12 +1092,12 @@ export default function App() {
     divName,
     selected,
     legalMovesFromSelected,
-    mode,
     activeStage,
     stageMovesUsed,
   ]);
 
   const canUndo =
+    mode !== 'online' &&
     history.length > 0 &&
     !isAIThinking &&
     (mode === 'local' ||
@@ -615,18 +1149,173 @@ export default function App() {
     </div>
   );
 
+  const handleOpenProfile = useCallback(() => {
+    setIsDropdownOpen(false);
+    setProfileFeedback(null);
+    setIsProfileOpen(true);
+  }, []);
+
+  const handleSaveProfile = useCallback(
+    async (username: string, avatarId: string) => {
+      setIsProfileSyncing(true);
+      try {
+        const result = await saveAndSyncPlayerProfile(profile, {
+          username,
+          avatarId,
+          records,
+        });
+        setProfile(result.profile);
+        if (result.profile.username && (!player1Name.trim() || player1Name === profile.username)) {
+          setPlayer1Name(result.profile.username);
+        }
+        if (!result.ok) {
+          setProfileFeedback({
+            type: 'error',
+            text: result.error ?? 'ذخیره پروفایل با خطا مواجه شد.',
+            suggestions: result.suggestions,
+          });
+          return;
+        }
+        setProfileFeedback({
+          type: result.synced ? 'success' : 'info',
+          text: result.message ?? 'پروفایل ذخیره شد.',
+        });
+      } finally {
+        setIsProfileSyncing(false);
+      }
+    },
+    [profile, records, player1Name]
+  );
+
+  const handleSyncProfileRecords = useCallback(
+    async (usernameDraft: string, avatarIdDraft: string) => {
+      setIsProfileSyncing(true);
+      try {
+        const result = await saveAndSyncPlayerProfile(profile, {
+          username: usernameDraft,
+          avatarId: avatarIdDraft,
+          records,
+          requireUsernameForRemote: true,
+        });
+        setProfile(result.profile);
+        if (result.profile.username && (!player1Name.trim() || player1Name === profile.username)) {
+          setPlayer1Name(result.profile.username);
+        }
+        if (!result.ok) {
+          setProfileFeedback({
+            type: 'error',
+            text: result.error ?? 'همگام‌سازی انجام نشد.',
+            suggestions: result.suggestions,
+          });
+          return;
+        }
+        setProfileFeedback({
+          type: result.synced ? 'success' : 'info',
+          text: result.message ?? 'رکوردها به‌روزرسانی شدند.',
+        });
+      } finally {
+        setIsProfileSyncing(false);
+      }
+    },
+    [profile, records, player1Name]
+  );
+
+  const handleSwitchProfileAccount = useCallback(() => {
+    const oldUsername = profile.username;
+    const fresh = switchToNewGuestAccount(profile.avatarId);
+    setProfile(fresh);
+    if (player1Name === oldUsername) {
+      setPlayer1Name('');
+    }
+    setProfileFeedback({
+      type: 'info',
+      text: 'حساب مهمان جدید با شناسه یکتا ساخته شد. می‌توانید نام نمایشی دلخواه خود را وارد کنید.',
+    });
+  }, [profile.username, profile.avatarId, player1Name]);
+
   const leaderboardModal = (
     <LeaderboardModal
       key={`${leaderboardState.open}-${leaderboardState.tab}`}
       isOpen={leaderboardState.open}
       initialTab={leaderboardState.tab}
       records={records}
+      currentPlayerId={profile.id}
       onClose={() => setLeaderboardState((prev) => ({ ...prev, open: false }))}
     />
   );
 
+  const profileModal = (
+    <ProfileModal
+      isOpen={isProfileOpen}
+      profile={profile}
+      records={records}
+      isSyncing={isProfileSyncing}
+      feedback={profileFeedback}
+      onClose={() => setIsProfileOpen(false)}
+      onSaveProfile={handleSaveProfile}
+      onSyncRecords={handleSyncProfileRecords}
+      onSwitchAccount={handleSwitchProfileAccount}
+    />
+  );
+
+  const onlineMatchmakingModal = (
+    <OnlineMatchmakingModal
+      isOpen={onlineLobbyOpen}
+      phase={onlineLobbyPhase}
+      profile={profile}
+      assignedSide={myOnlineSide}
+      errorMessage={onlineLobbyError}
+      suggestions={onlineLobbySuggestions}
+      onStartSearch={handleStartOnlineSearch}
+      onCancelSearch={handleCancelOnlineSearch}
+      onClose={() => {
+        setOnlineLobbyOpen(false);
+        setOnlineLobbyPhase('idle');
+      }}
+    />
+  );
+
+  const onlineSummary = useMemo<OnlineMatchSummary | null>(() => {
+    if (mode !== 'online' || !onlineMatch || !myOnlineSide || !gameState.winner) {
+      return null;
+    }
+    const isWinner = gameState.winner === myOnlineSide;
+    const deltaObj = onlineMatch.rating_delta;
+    let ratingDelta: number | undefined;
+    let myNewRating: number | undefined = profile.rating;
+
+    if (deltaObj) {
+      if (deltaObj.winner_id === profile.id) {
+        ratingDelta = deltaObj.winner_delta;
+        myNewRating = deltaObj.winner_rating ?? profile.rating;
+      } else if (deltaObj.loser_id === profile.id) {
+        ratingDelta = deltaObj.loser_delta;
+        myNewRating = deltaObj.loser_rating ?? profile.rating;
+      }
+    }
+
+    return {
+      mySide: myOnlineSide,
+      opponentName: onlineOpponent?.username || 'حریف آنلاین',
+      opponentRating: onlineOpponent?.rating ?? 1000,
+      myNewRating,
+      ratingDelta,
+      isWinner,
+      wasForfeit: gameState.winReason === 'opponent_forfeit',
+    };
+  }, [mode, onlineMatch, myOnlineSide, gameState.winner, gameState.winReason, profile.id, profile.rating, onlineOpponent]);
+
   const confirmDialogConfig = useMemo(() => {
     if (!pendingConfirmAction) return null;
+    if (mode === 'online' && onlineMatch?.status === 'playing') {
+      return {
+        title: 'خروج و انصراف از مسابقه آنلاین؟',
+        message:
+          'خروج از مسابقه آنلاین پیش از پایان، به‌عنوان انصراف ثبت شده و پیروزی با تغییر امتیاز Elo به حریف تعلق می‌گیرد.',
+        confirmLabel: 'بله، انصراف و خروج',
+        variant: 'danger' as const,
+      };
+    }
     if (pendingConfirmAction === 'restart') {
       return {
         title: mode === 'stages' ? 'شروع مجدد مرحله؟' : 'شروع مجدد بازی؟',
@@ -661,7 +1350,7 @@ export default function App() {
       confirmLabel: 'بله، خروج به منو',
       variant: 'danger' as const,
     };
-  }, [pendingConfirmAction, mode]);
+  }, [pendingConfirmAction, mode, onlineMatch?.status]);
 
   if (screen === 'setup') {
     return (
@@ -674,6 +1363,8 @@ export default function App() {
           player1Name={player1Name}
           player2Name={player2Name}
           player1Side={player1Side}
+          profile={profile}
+          isProfileSyncing={isProfileSyncing}
           onStepChange={setSetupStep}
           onModeChange={setMode}
           onHumanSideChange={setHumanSide}
@@ -683,6 +1374,8 @@ export default function App() {
           onSwapTwoPlayerSides={() =>
             setPlayer1Side((prev) => (prev === 'lashkar' ? 'div' : 'lashkar'))
           }
+          onOpenProfile={handleOpenProfile}
+          onOpenOnlinePlay={handleOpenOnlinePlay}
           onOpenRules={() => setActiveInfoDialog('rules')}
           onOpenAboutZavareh={() => setActiveInfoDialog('zavareh')}
           onOpenLeaderboard={() =>
@@ -693,6 +1386,8 @@ export default function App() {
         />
         {infoDialogModal}
         {leaderboardModal}
+        {profileModal}
+        {onlineMatchmakingModal}
       </>
     );
   }
@@ -715,6 +1410,8 @@ export default function App() {
         />
         {infoDialogModal}
         {leaderboardModal}
+        {profileModal}
+        {onlineMatchmakingModal}
       </>
     );
   }
@@ -754,6 +1451,8 @@ export default function App() {
               <span className="hidden sm:inline text-xs text-stone-600 truncate">
                 {mode === 'stages' && activeStage
                   ? `مرحله ${toPersianNumber(activeStage.id)} از ۵۰ · ${activeStage.title}`
+                  : mode === 'online'
+                  ? `مسابقه آنلاین · حریف: ${onlineOpponent?.username || 'حریف آنلاین'}`
                   : 'بازی سنتی شهر زواره'}
               </span>
             </div>
@@ -793,15 +1492,17 @@ export default function App() {
                   role="menu"
                   className="animate-panel-enter absolute left-0 mt-2 w-60 rounded-2xl bg-[#FAF6EE] border border-stone-900/15 shadow-xl py-1.5 z-50 overflow-hidden"
                 >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => requestGuardedAction('restart')}
-                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
-                  >
-                    <RotateCcw className="w-4 h-4 text-teal-800 shrink-0" />
-                    <span>{mode === 'stages' ? 'شروع مجدد مرحله' : 'شروع مجدد بازی'}</span>
-                  </button>
+                  {mode !== 'online' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => requestGuardedAction('restart')}
+                      className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                    >
+                      <RotateCcw className="w-4 h-4 text-teal-800 shrink-0" />
+                      <span>{mode === 'stages' ? 'شروع مجدد مرحله' : 'شروع مجدد بازی'}</span>
+                    </button>
+                  )}
 
                   {mode === 'stages' && (
                     <button
@@ -818,11 +1519,26 @@ export default function App() {
                   <button
                     type="button"
                     role="menuitem"
+                    onClick={handleOpenProfile}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <User className="w-4 h-4 text-teal-800 shrink-0" />
+                    <span>پروفایل و حساب آنلاین</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => {
                       setIsDropdownOpen(false);
                       setLeaderboardState({
                         open: true,
-                        tab: mode === 'stages' ? 'stages' : 'competitive',
+                        tab:
+                          mode === 'online'
+                            ? 'online'
+                            : mode === 'stages'
+                            ? 'stages'
+                            : 'competitive',
                       });
                     }}
                     className="w-full min-h-[44px] px-4 py-2 flex items-center gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
@@ -914,7 +1630,46 @@ export default function App() {
           aria-label="وضعیت سریع بازی"
           className="md:hidden shrink-0 rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3 py-1.5 flex items-center justify-between gap-2 text-xs min-w-0"
         >
-          {mode === 'stages' && activeStage ? (
+          {mode === 'online' ? (
+            <>
+              <div className="flex items-center gap-1.5 font-bold min-w-0">
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold shrink-0 ${
+                    gameState.winner
+                      ? 'bg-stone-200 text-stone-800'
+                      : isMyOnlineTurn
+                      ? 'bg-teal-800 text-white'
+                      : 'bg-stone-200 text-stone-700'
+                  }`}
+                >
+                  {gameState.winner ? 'پایان' : isMyOnlineTurn ? 'نوبت شما' : 'نوبت حریف'}
+                </span>
+                <span className="inline-flex items-center gap-1 text-stone-800 truncate">
+                  {myOnlineSide === 'lashkar' ? (
+                    <Shield className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  ) : (
+                    <Flame className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    شما: {myOnlineSide === 'lashkar' ? 'لشکر' : 'دیو'}
+                  </span>
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 tabular-nums shrink-0 min-w-0">
+                {onlineConnectionState !== 'connected' && (
+                  <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-label="بازبینی اتصال" />
+                )}
+                <span className="text-stone-700 font-semibold truncate max-w-[115px]">
+                  {onlineOpponent?.username || 'حریف'}
+                </span>
+                <span className="text-stone-300" aria-hidden="true">|</span>
+                <strong className="text-amber-900">
+                  {toPersianNumber(onlineOpponent?.rating ?? 1000)}
+                </strong>
+              </div>
+            </>
+          ) : mode === 'stages' && activeStage ? (
             <>
               <div className="flex items-center gap-1.5 font-bold min-w-0">
                 <Layers className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -977,7 +1732,98 @@ export default function App() {
           aria-label="وضعیت فعلی بازی"
           className="hidden md:grid shrink-0 grid-cols-5 gap-3"
         >
-          {mode === 'stages' && activeStage ? (
+          {mode === 'online' ? (
+            <>
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">نقش شما</div>
+                <div className="mt-0.5 flex items-center gap-1.5 font-bold text-sm text-stone-900 min-w-0">
+                  {myOnlineSide === 'lashkar' ? (
+                    <>
+                      <Shield className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span className="text-amber-900 truncate">لشکر · {profile.username || 'شما'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Flame className="w-4 h-4 text-red-700 shrink-0" />
+                      <span className="text-red-900 truncate">دیو · {profile.username || 'شما'}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 min-w-0 ${
+                  isMyOnlineTurn
+                    ? 'bg-teal-900 border-teal-800 text-white'
+                    : 'bg-[#FAF6EE]/95 border-stone-900/12 text-stone-900'
+                }`}
+              >
+                <div className={`text-[11px] ${isMyOnlineTurn ? 'text-teal-100' : 'text-stone-500'}`}>
+                  وضعیت نوبت
+                </div>
+                <div className="mt-0.5 font-extrabold text-sm truncate">
+                  {gameState.winner
+                    ? 'مسابقه پایان یافت'
+                    : isMyOnlineTurn
+                    ? 'نوبت شماست'
+                    : 'نوبت حریف'}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">حریف آنلاین</div>
+                <div className="mt-0.5 flex items-center justify-between gap-2 min-w-0">
+                  <span className="font-bold text-sm text-stone-900 truncate">
+                    {onlineOpponent?.username || 'حریف'}
+                  </span>
+                  <span className="text-xs font-extrabold text-amber-900 tabular-nums shrink-0">
+                    {toPersianNumber(onlineOpponent?.rating ?? 1000)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500">لشکر باقی‌مانده</div>
+                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span
+                    className={`text-xl font-extrabold ${
+                      remainingLashkar <= 12 ? 'text-red-800' : 'text-amber-900'
+                    }`}
+                  >
+                    {toPersianNumber(remainingLashkar)}
+                  </span>
+                  <span className="text-xs text-stone-500">
+                    از {toPersianNumber(startingLashkarCount)} · {toPersianNumber(gameState.moveCount)} حرکت
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
+                <div className="text-[11px] text-stone-500 flex items-center justify-between gap-1">
+                  <span>زمان بازی</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-800">
+                    {onlineConnectionState === 'connected' ? (
+                      <>
+                        <Globe className="w-3 h-3" />
+                        <span>زنده</span>
+                      </>
+                    ) : (
+                      <>
+                        <WifiOff className="w-3 h-3 text-amber-700" />
+                        <span className="text-amber-800">بازبینی</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex items-center gap-1.5 tabular-nums">
+                  <Clock className="w-4 h-4 text-teal-800 shrink-0" />
+                  <span dir="ltr" className="text-xl font-extrabold text-stone-900">
+                    {formatDuration(elapsedSeconds)}
+                  </span>
+                </div>
+              </div>
+            </>
+          ) : mode === 'stages' && activeStage ? (
             <>
               <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
                 <div className="text-[11px] text-stone-500">مرحله فعلی</div>
@@ -1125,14 +1971,23 @@ export default function App() {
               selected={selected}
               legalMovesFromSelected={legalMovesFromSelected}
               lastMove={gameState.lastMove}
-              disabled={Boolean(gameState.winner) || stageFailedByMoveLimit || isAITurn}
+              disabled={
+                Boolean(gameState.winner) ||
+                stageFailedByMoveLimit ||
+                isAITurn ||
+                isBoardLockedForOnline
+              }
               isStageMode={mode === 'stages'}
               onSelectCell={handleSelectCell}
             />
 
             {/* Compact Live Turn Prompt & Hint Overlay */}
             <div className="mt-1 w-full max-w-[520px] space-y-0.5 text-center px-1 min-w-0">
-              <p className="text-[11px] sm:text-xs text-stone-800 font-semibold leading-4">
+              <p
+                className={`text-[11px] sm:text-xs font-semibold leading-4 ${
+                  mode === 'online' && onlineMoveError ? 'text-red-800' : 'text-stone-800'
+                }`}
+              >
                 {helperMessage}
               </p>
               {mode === 'stages' && activeStage && showStageHint ? (
@@ -1149,63 +2004,89 @@ export default function App() {
             </div>
 
             {/* Thumb-Zone Quick Bar below board */}
-            <div
-              className={`mt-2 w-full max-w-[520px] grid gap-1.5 sm:gap-2 shrink-0 ${
-                mode === 'stages' ? 'grid-cols-4' : 'grid-cols-3'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={handleUndo}
-                disabled={!canUndo}
-                className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
-              >
-                <Undo2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">بازگشت</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => requestGuardedAction('restart')}
-                className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">از نو</span>
-              </button>
-
-              {mode === 'stages' && (
+            {mode === 'online' ? (
+              <div className="mt-2 w-full max-w-[520px] grid grid-cols-2 gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowStageHint((prev) => !prev)}
-                  className={`inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border text-[11px] sm:text-xs font-semibold transition-all cursor-pointer active:scale-[0.98] min-w-0 ${
-                    showStageHint
-                      ? 'border-amber-700 bg-amber-100 text-amber-950'
-                      : 'border-amber-700/25 bg-amber-50/90 hover:bg-amber-100/70 text-amber-900'
-                  }`}
+                  onClick={() =>
+                    gameState.winner ? handleOpenOnlinePlay() : requestGuardedAction('menu')
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
                 >
-                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">راهنمایی</span>
+                  <Globe className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                  <span className="truncate">
+                    {gameState.winner ? 'جستجوی حریف جدید' : 'انصراف و خروج'}
+                  </span>
                 </button>
-              )}
 
-              <button
-                type="button"
-                onClick={() => requestGuardedAction(mode === 'stages' ? 'stages' : 'home')}
-                className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+                <button
+                  type="button"
+                  onClick={() => requestGuardedAction('home')}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+                >
+                  <Home className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                  <span className="truncate">صفحه اول</span>
+                </button>
+              </div>
+            ) : (
+              <div
+                className={`mt-2 w-full max-w-[520px] grid gap-1.5 sm:gap-2 shrink-0 ${
+                  mode === 'stages' ? 'grid-cols-4' : 'grid-cols-3'
+                }`}
               >
-                {mode === 'stages' ? (
-                  <>
-                    <Layers className="w-3.5 h-3.5 text-amber-800 shrink-0" />
-                    <span className="truncate">مراحل</span>
-                  </>
-                ) : (
-                  <>
-                    <Home className="w-3.5 h-3.5 text-teal-800 shrink-0" />
-                    <span className="truncate">صفحه اول</span>
-                  </>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={!canUndo}
+                  className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+                >
+                  <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">بازگشت</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => requestGuardedAction('restart')}
+                  className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">از نو</span>
+                </button>
+
+                {mode === 'stages' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowStageHint((prev) => !prev)}
+                    className={`inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border text-[11px] sm:text-xs font-semibold transition-all cursor-pointer active:scale-[0.98] min-w-0 ${
+                      showStageHint
+                        ? 'border-amber-700 bg-amber-100 text-amber-950'
+                        : 'border-amber-700/25 bg-amber-50/90 hover:bg-amber-100/70 text-amber-900'
+                    }`}
+                  >
+                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">راهنمایی</span>
+                  </button>
                 )}
-              </button>
-            </div>
+
+                <button
+                  type="button"
+                  onClick={() => requestGuardedAction(mode === 'stages' ? 'stages' : 'home')}
+                  className="inline-flex items-center justify-center gap-1 min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-[11px] sm:text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
+                >
+                  {mode === 'stages' ? (
+                    <>
+                      <Layers className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                      <span className="truncate">مراحل</span>
+                    </>
+                  ) : (
+                    <>
+                      <Home className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                      <span className="truncate">صفحه اول</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Large Tablets & Desktop Sidebar (internal scroll so outer viewport stays locked) */}
@@ -1246,6 +2127,8 @@ export default function App() {
 
       {infoDialogModal}
       {leaderboardModal}
+      {profileModal}
+      {onlineMatchmakingModal}
 
       <ConfirmActionModal
         isOpen={Boolean(confirmDialogConfig)}
@@ -1269,13 +2152,15 @@ export default function App() {
         isNewRecord={lastWinMeta.isNewRecord}
         stageStars={lastWinMeta.stars}
         recordScore={lastWinMeta.score}
+        onlineSummary={onlineSummary}
         onRestart={handleRestart}
+        onFindNewOnlineMatch={handleOpenOnlinePlay}
         onNextStage={handleNextStage}
         onOpenStageList={handleOpenStageList}
         onOpenLeaderboard={() =>
           setLeaderboardState({
             open: true,
-            tab: mode === 'stages' ? 'stages' : 'competitive',
+            tab: mode === 'online' ? 'online' : mode === 'stages' ? 'stages' : 'competitive',
           })
         }
         onBackToMenu={handleBackToHome}

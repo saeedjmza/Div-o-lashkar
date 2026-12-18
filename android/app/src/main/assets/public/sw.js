@@ -87,7 +87,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "788b55760aca43edbde8f7c5e947f648"
   }, {
     "url": "index.html",
-    "revision": "289ca12638bd3ff4582a13834f26be16"
+    "revision": "c7673e604ed4465213c79b524fc555f7"
   }, {
     "url": "icon.svg",
     "revision": "4240cf878422535ae351d644627a1f1f"
@@ -103,6 +103,51 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
   }, {
     "url": "src/assets/images/div_lashkar_logo_1797417518887.jpg",
     "revision": "44ba3c82bebdfeee15a44ed9ff799c67"
+  }, {
+    "url": "avatars/avatar-15.svg",
+    "revision": "43fb5c5d8181b23f05637151b24ee553"
+  }, {
+    "url": "avatars/avatar-14.svg",
+    "revision": "b98d85b7c920d7045b20e7005b25def8"
+  }, {
+    "url": "avatars/avatar-13.svg",
+    "revision": "261f0537a50742774571eedf920f1fa4"
+  }, {
+    "url": "avatars/avatar-12.svg",
+    "revision": "db7b07f7ae3a35f83d038c6b815f25b2"
+  }, {
+    "url": "avatars/avatar-11.svg",
+    "revision": "e2ad3c7ce214edc60082230e01333237"
+  }, {
+    "url": "avatars/avatar-10.svg",
+    "revision": "14b2b89cec9351b2c32cca91af10c38b"
+  }, {
+    "url": "avatars/avatar-09.svg",
+    "revision": "beaca29abc0ed67078a2b1ea1107c121"
+  }, {
+    "url": "avatars/avatar-08.svg",
+    "revision": "bfd385dd95f89e4d59f2a54bb2cd2da8"
+  }, {
+    "url": "avatars/avatar-07.svg",
+    "revision": "e15b19e8b22fd1639f221c0ba4d75327"
+  }, {
+    "url": "avatars/avatar-06.svg",
+    "revision": "a713fafd7176bbf4073b08d9c146dfac"
+  }, {
+    "url": "avatars/avatar-05.svg",
+    "revision": "f72170243dc52f07d96a2cfcae374bea"
+  }, {
+    "url": "avatars/avatar-04.svg",
+    "revision": "70ddefc3e6569569a48365262f783439"
+  }, {
+    "url": "avatars/avatar-03.svg",
+    "revision": "0886044465f1130ec70aca958021719c"
+  }, {
+    "url": "avatars/avatar-02.svg",
+    "revision": "50183b1272a0ec8f99f50543d03eeb23"
+  }, {
+    "url": "avatars/avatar-01.svg",
+    "revision": "5a38c379dd91d04a5cefb0466dc69f3e"
   }, {
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
@@ -197,10 +242,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/vazirmatn-arabic-400-normal-C4W5XURk.woff",
     "revision": null
   }, {
-    "url": "assets/index-jVl9MDKa.css",
+    "url": "assets/index-sr0ImZqo.js",
     "revision": null
   }, {
-    "url": "assets/index-CWWxVMaX.js",
+    "url": "assets/index-DqdBMBhX.css",
     "revision": null
   }, {
     "url": "assets/amiri-latin-ext-700-normal-Ck-lxu84.woff",
