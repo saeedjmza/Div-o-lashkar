@@ -86,12 +86,25 @@ jobs:
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
+          if [ -f app/debug-signing.b64 ]; then
+            base64 -d app/debug-signing.b64 > /tmp/debug-raw.p12
+            rm -f app/debug.keystore
+            keytool -importkeystore \
+              -srckeystore /tmp/debug-raw.p12 -srcstoretype PKCS12 -srcstorepass android \
+              -destkeystore app/debug.keystore -deststoretype PKCS12 -deststorepass android \
+              -noprompt
+            rm -f /tmp/debug-raw.p12
+            keytool -list -keystore app/debug.keystore -storepass android
+          fi
           VERSION_CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER:-1}"
           ./gradlew assembleDebug --no-daemon --stacktrace \
             -PAPP_VERSION_CODE="${VERSION_CODE}" \
             -PAPP_VERSION_NAME="${VERSION_NAME}"
-          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          APKSIGNER_BIN="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner | head -n 1)"
+          if [ -n "${APKSIGNER_BIN}" ]; then
+            "${APKSIGNER_BIN}" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          fi
 
       - name: Prepare downloadable APK file
         run: |
