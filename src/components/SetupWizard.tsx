@@ -45,7 +45,7 @@ interface SetupWizardProps {
   onPlayer2NameChange: (name: string) => void;
   onSwapTwoPlayerSides: () => void;
   onOpenProfile: () => void;
-  onOpenOnlinePlay: () => void;
+  onOpenOnlinePlay: (preferredSide: PlayerSide) => void;
   onOpenRules: () => void;
   onOpenAboutZavareh: () => void;
   onOpenLeaderboard: () => void;
@@ -225,15 +225,6 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               >
                 <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
                 <span>شروع بازی</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenOnlinePlay}
-                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#24160e] hover:bg-[#341f14] active:scale-[0.98] border border-amber-500/35 text-amber-100 font-bold text-xs sm:text-sm shadow-sm transition-all cursor-pointer"
-              >
-                <Globe className="w-4 h-4 text-amber-300 shrink-0" />
-                <span>بازی آنلاین (حریف تصادفی)</span>
               </button>
 
               <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
@@ -457,9 +448,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (mode === 'online') {
-                    onOpenOnlinePlay();
-                  } else if (mode === 'stages') {
+                  if (mode === 'stages') {
                     onOpenStages();
                   } else {
                     onStepChange('players');
@@ -469,12 +458,74 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               >
                 <span>
                   {mode === 'online'
-                    ? 'جستجوی حریف آنلاین'
+                    ? 'مرحله بعد: انتخاب نقش'
                     : mode === 'stages'
                     ? 'ورود به فهرست ۵۰ مرحله'
                     : 'مرحله بعد: نام و نقش'}
                 </span>
                 <ArrowLeft className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {step === 'players' && mode === 'online' && (
+            <div className="space-y-3 sm:space-y-4">
+              <div>
+                <h2 className="font-display-fa text-xl sm:text-2xl font-bold text-stone-900">
+                  نقش خود را در بازی آنلاین انتخاب کنید
+                </h2>
+                <p className="mt-0.5 text-xs sm:text-sm text-stone-600 leading-5">
+                  نقش انتخابی شما در سرور ثبت می‌شود و حریف به‌صورت تصادفی از نقش مقابل انتخاب خواهد شد. بازی همیشه با نوبت «لشکر» آغاز می‌شود.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => onHumanSideChange('lashkar')}
+                  className={`p-3 sm:p-4 rounded-2xl border-2 text-right transition-all cursor-pointer active:scale-[0.99] min-w-0 ${
+                    humanSide === 'lashkar'
+                      ? 'border-amber-700 bg-amber-700/10 shadow-sm'
+                      : 'border-stone-900/12 bg-white/65 hover:border-stone-900/25'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-amber-900 min-w-0">
+                    <Shield className="w-4 h-4 shrink-0" />
+                    <span className="truncate">لشکر (۲۵ مهره)</span>
+                  </div>
+                  <p className="mt-1 text-[11px] sm:text-xs leading-4 sm:leading-5 text-stone-600 line-clamp-2">
+                    شروع‌کننده بازی؛ حریف تصادفی شما با نقش «دیو» انتخاب می‌شود.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onHumanSideChange('div')}
+                  className={`p-3 sm:p-4 rounded-2xl border-2 text-right transition-all cursor-pointer active:scale-[0.99] min-w-0 ${
+                    humanSide === 'div'
+                      ? 'border-red-800 bg-red-800/10 shadow-sm'
+                      : 'border-stone-900/12 bg-white/65 hover:border-stone-900/25'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-red-900 min-w-0">
+                    <Flame className="w-4 h-4 shrink-0" />
+                    <span className="truncate">دیو (۳ مهره)</span>
+                  </div>
+                  <p className="mt-1 text-[11px] sm:text-xs leading-4 sm:leading-5 text-stone-600 line-clamp-2">
+                    شکارچی لشکر؛ حریف تصادفی شما با نقش «لشکر» انتخاب می‌شود.
+                  </p>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onOpenOnlinePlay(humanSide)}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#24160e] hover:bg-[#341f14] active:scale-[0.98] border border-amber-500/35 text-amber-100 font-bold text-sm sm:text-base shadow-sm transition-all cursor-pointer"
+              >
+                <Globe className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>
+                  ثبت نقش «{humanSide === 'lashkar' ? 'لشکر' : 'دیو'}» و جستجوی حریف
+                </span>
               </button>
             </div>
           )}

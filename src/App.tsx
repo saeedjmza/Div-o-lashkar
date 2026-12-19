@@ -64,7 +64,13 @@ import {
   recordMatchOutcome,
   saveAndSyncPlayerProfile,
   switchToNewGuestAccount,
+  syncProfileEntityStats,
 } from './services/authProfile';
+import {
+  getBrainCloudProfileId,
+  isBrainCloudConfigured,
+  isNetworkOnline,
+} from './services/brainCloudClient';
 import {
   OnlineMatchRecord,
   OnlinePlayerSummary,
@@ -74,9 +80,9 @@ import {
   leaveOrForfeitMatch,
   matchRecordToGameState,
   submitMove,
+  submitScore,
   subscribeToMatch,
 } from './services/onlineGame';
-import { isNetworkOnline, isSupabaseConfigured } from './services/supabaseClient';
 
 const LOGO_URL = '/pwa-192x192.png';
 
@@ -174,6 +180,9 @@ export default function App() {
   const [onlineLobbyPhase, setOnlineLobbyPhase] = useState<OnlineLobbyPhase>('idle');
   const [onlineLobbyError, setOnlineLobbyError] = useState<string | null>(null);
   const [onlineLobbySuggestions, setOnlineLobbySuggestions] = useState<string[] | undefined>(undefined);
+  const [selectedOnlineSide, setSelectedOnlineSide] = useState<PlayerSide>(
+    () => profile.preferredSide ?? 'lashkar'
+  );
   const [onlineConnectionState, setOnlineConnectionState] = useState<
     'connected' | 'reconnecting' | 'error'
   >('connected');
@@ -186,10 +195,16 @@ export default function App() {
   const onlineMatchRef = useRef<OnlineMatchRecord | null>(null);
   const onlineOpponentRef = useRef<OnlinePlayerSummary | null>(null);
   const onlineProfileSyncedMatchIdRef = useRef<string | null>(null);
+  const isAutoSyncingRef = useRef<boolean>(false);
+  const player1NameRef = useRef<string>(player1Name);
 
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+
+  useEffect(() => {
+    player1NameRef.current = player1Name;
+  }, [player1Name]);
 
   useEffect(() => {
     recordsRef.current = records;
@@ -205,40 +220,70 @@ export default function App() {
 
   const silentBackgroundSync = useCallback(
     async (targetProfile: PlayerProfile, targetRecords: RecordsStore) => {
-      if (!isSupabaseConfigured() || !isNetworkOnline() || !targetProfile.username.trim()) {
+      if (!isBrainCloudConfigured() || !isNetworkOnline() || isAutoSyncingRef.current) {
         return;
       }
+      const effectiveUsername =
+        targetProfile.username.trim() ||
+        player1NameRef.current.trim() ||
+        `مهمان_${targetProfile.id.slice(0, 4)}`;
+
+      isAutoSyncingRef.current = true;
       setIsProfileSyncing(true);
       try {
         const res = await saveAndSyncPlayerProfile(targetProfile, {
+          username: effectiveUsername,
           records: targetRecords,
         });
         if (res.synced) {
           setProfile(res.profile);
         }
       } finally {
+        isAutoSyncingRef.current = false;
         setIsProfileSyncing(false);
       }
     },
     []
   );
 
+  // Automatic background sync on app launch, reconnect, and returning to foreground
   useEffect(() => {
+    const startupTimer = window.setTimeout(() => {
+      const currentProfile = profileRef.current;
+      const currentRecords = recordsRef.current;
+      const hasLocalData =
+        Object.keys(currentRecords.stageBest).length > 0 ||
+        currentRecords.competitiveRecords.some((r) => r.mode === 'ai');
+      if (
+        isBrainCloudConfigured() &&
+        isNetworkOnline() &&
+        (currentProfile.pendingSync || !currentProfile.lastSyncedAt || hasLocalData)
+      ) {
+        void silentBackgroundSync(currentProfile, currentRecords);
+      }
+    }, 800);
+
     const handleOnline = () => {
       setNetworkTick((t) => t + 1);
-      if (profileRef.current.pendingSync && profileRef.current.username.trim()) {
-        void silentBackgroundSync(profileRef.current, recordsRef.current);
-      }
+      void silentBackgroundSync(profileRef.current, recordsRef.current);
     };
     const handleOffline = () => {
       setNetworkTick((t) => t + 1);
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && profileRef.current.pendingSync) {
+        void silentBackgroundSync(profileRef.current, recordsRef.current);
+      }
+    };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      window.clearTimeout(startupTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [silentBackgroundSync]);
 
@@ -276,7 +321,10 @@ export default function App() {
       (mode === 'stages' && gameState.turn === 'div'));
 
   const myOnlineSide = useMemo(
-    () => (onlineMatch ? getMyOnlineSide(onlineMatch, profile.id) : null),
+    () =>
+      onlineMatch
+        ? getMyOnlineSide(onlineMatch, getBrainCloudProfileId() ?? profile.id)
+        : null,
     [onlineMatch, profile.id]
   );
 
@@ -454,6 +502,7 @@ export default function App() {
 
       if ((mode === 'ai' || mode === 'local') && nextState.winner) {
         const shouldRecordHuman = mode === 'local' || nextState.winner === humanSide;
+        let updatedRecords = records;
         if (shouldRecordHuman) {
           const winnerName =
             nextState.winner === 'lashkar' ? lashkarName : divName;
@@ -469,6 +518,7 @@ export default function App() {
             lashkarRemaining: remaining,
             capturedCount: nextState.capturedCount,
           });
+          updatedRecords = result.store;
           setRecords(result.store);
           setLastWinMeta({
             isNewRecord: result.isTopRecord,
@@ -484,7 +534,7 @@ export default function App() {
             kind: nextState.winner === humanSide ? 'ai-win' : 'ai-loss',
           });
           setProfile(nextProfile);
-          void silentBackgroundSync(nextProfile, records);
+          void silentBackgroundSync(nextProfile, updatedRecords);
         }
 
         playWinSound(soundEnabled);
@@ -531,6 +581,42 @@ export default function App() {
     if (onlineProfileSyncedMatchIdRef.current === finishedMatch.id) return;
     onlineProfileSyncedMatchIdRef.current = finishedMatch.id;
 
+    const deltaObj = finishedMatch.rating_delta;
+    const pid = profileRef.current.id;
+    const isWinner = deltaObj?.winner_id === pid || finishedMatch.winner_id === pid;
+    const isLoser =
+      deltaObj?.loser_id === pid ||
+      (Boolean(finishedMatch.winner_id) && finishedMatch.winner_id !== pid);
+
+    if (deltaObj && (isWinner || isLoser)) {
+      const base = profileRef.current;
+      const nextRating = isWinner
+        ? deltaObj.winner_rating ?? base.rating + (deltaObj.winner_delta ?? 0)
+        : deltaObj.loser_rating ?? Math.max(100, base.rating + (deltaObj.loser_delta ?? 0));
+      const merged: PlayerProfile = {
+        ...base,
+        rating: nextRating,
+        wins: isWinner ? base.wins + 1 : base.wins,
+        losses: isLoser ? base.losses + 1 : base.losses,
+        pendingSync: false,
+        lastSyncedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      persistPlayerProfile(merged);
+      setProfile(merged);
+
+      // Push updated Elo and win/loss record to brainCloud entity + leaderboard
+      void syncProfileEntityStats(merged).catch(() => {});
+      void submitScore(merged.rating, {
+        username: merged.username,
+        avatarId: merged.avatarId,
+        wins: merged.wins,
+        losses: merged.losses,
+        puzzlesSolved: merged.puzzlesSolved,
+      });
+      return;
+    }
+
     const summary = await fetchPlayerSummary(profileRef.current.id);
     if (summary) {
       setProfile((prev) => {
@@ -547,67 +633,54 @@ export default function App() {
         persistPlayerProfile(merged);
         return merged;
       });
-      return;
     }
-
-    const deltaObj = finishedMatch.rating_delta;
-    if (!deltaObj) return;
-    const pid = profileRef.current.id;
-    const isWinner = deltaObj.winner_id === pid;
-    const isLoser = deltaObj.loser_id === pid;
-    if (!isWinner && !isLoser) return;
-
-    setProfile((prev) => {
-      const nextRating = isWinner
-        ? deltaObj.winner_rating ?? prev.rating + (deltaObj.winner_delta ?? 0)
-        : deltaObj.loser_rating ?? Math.max(100, prev.rating + (deltaObj.loser_delta ?? 0));
-      const merged: PlayerProfile = {
-        ...prev,
-        rating: nextRating,
-        wins: isWinner ? prev.wins + 1 : prev.wins,
-        losses: isLoser ? prev.losses + 1 : prev.losses,
-        pendingSync: false,
-        lastSyncedAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      persistPlayerProfile(merged);
-      return merged;
-    });
   }, []);
 
-  // Subscribe to Realtime updates while waiting for opponent or playing online
+  // Controlled polling while waiting for opponent or playing an AsyncMatch on brainCloud
   useEffect(() => {
-    const matchId = onlineMatch?.id;
+    const activeMatch = onlineMatch;
     const shouldListen =
-      Boolean(matchId) &&
-      (onlineMatch?.status === 'waiting' ||
-        (screen === 'playing' && mode === 'online' && onlineMatch?.status === 'playing'));
+      Boolean(activeMatch) &&
+      (activeMatch?.status === 'waiting' ||
+        (screen === 'playing' && mode === 'online' && activeMatch?.status === 'playing'));
 
-    if (!matchId || !shouldListen) return;
+    if (!activeMatch || !shouldListen) return;
 
-    const unsubscribe = subscribeToMatch(matchId, {
+    const unsubscribe = subscribeToMatch(activeMatch, profileRef.current, {
       onConnectionState: (state) => {
         setOnlineConnectionState(state);
       },
-      onUpdate: (updated) => {
+      onFatalError: (message) => {
+        if (activeMatch.status === 'waiting') {
+          setOnlineMatch(null);
+          setOnlineOpponent(null);
+          setOnlineLobbyPhase('error');
+          setOnlineLobbyError(message);
+        } else {
+          setOnlineMoveError(message);
+        }
+      },
+      onUpdate: (updated, updatedOpponent) => {
         const prev = onlineMatchRef.current;
         setOnlineMatch(updated);
-
-        const opponentId =
-          updated.player_div === profileRef.current.id
-            ? updated.player_lashkar
-            : updated.player_div;
-
-        if (
-          opponentId &&
-          (!onlineOpponentRef.current || onlineOpponentRef.current.id !== opponentId)
-        ) {
-          void fetchPlayerSummary(opponentId).then((opp) => {
-            if (opp) setOnlineOpponent(opp);
-          });
+        if (updatedOpponent) {
+          setOnlineOpponent(updatedOpponent);
+        } else {
+          const opponentId =
+            updated.player_div === profileRef.current.id
+              ? updated.player_lashkar
+              : updated.player_div;
+          if (
+            opponentId &&
+            (!onlineOpponentRef.current || onlineOpponentRef.current.id !== opponentId)
+          ) {
+            void fetchPlayerSummary(opponentId).then((opp) => {
+              if (opp) setOnlineOpponent(opp);
+            });
+          }
         }
 
-        // Opponent just joined our waiting room
+        // Transition from waiting queue directly into AsyncMatch gameplay
         if (prev?.status === 'waiting' && updated.status === 'playing') {
           setMode('online');
           setActiveStage(null);
@@ -631,6 +704,7 @@ export default function App() {
           const isNewRemoteProgress =
             !prev ||
             updated.move_count > prev.move_count ||
+            updated.version > prev.version ||
             updated.status !== prev.status ||
             updated.winner_id !== prev.winner_id;
 
@@ -667,21 +741,33 @@ export default function App() {
   ]);
 
   const handleStartOnlineSearch = useCallback(
-    async (usernameOverride?: string) => {
+    async (usernameOverride?: string, sideOverride?: PlayerSide) => {
       setOnlineLobbySuggestions(undefined);
       setOnlineLobbyError(null);
 
-      if (!isSupabaseConfigured() || !isNetworkOnline()) {
+      const chosenSide: PlayerSide =
+        sideOverride === 'div' || sideOverride === 'lashkar'
+          ? sideOverride
+          : selectedOnlineSide;
+      setSelectedOnlineSide(chosenSide);
+
+      if (!isBrainCloudConfigured() || !isNetworkOnline()) {
         setOnlineLobbyPhase('offline');
         setOnlineLobbyError(
-          !isSupabaseConfigured()
-            ? 'تنظیمات اتصال به سرور آنلاین در این نسخه فعال نیست؛ حالت‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت ۱۰۰٪ آفلاین در دسترس هستند.'
+          !isBrainCloudConfigured()
+            ? 'تنظیمات اتصال به سرور brainCloud در این نسخه وارد نشده است؛ حالت‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت ۱۰۰٪ آفلاین در دسترس هستند.'
             : 'اتصال اینترنت برقرار نیست؛ لطفاً اینترنت دستگاه خود را بررسی کرده و دوباره تلاش کنید.'
         );
         return;
       }
 
-      let activeProfile = profileRef.current;
+      let activeProfile: PlayerProfile = {
+        ...profileRef.current,
+        preferredSide: chosenSide,
+      };
+      persistPlayerProfile(activeProfile);
+      setProfile(activeProfile);
+
       const desiredName = (usernameOverride ?? activeProfile.username).trim();
 
       if (!desiredName || usernameOverride !== undefined) {
@@ -691,12 +777,17 @@ export default function App() {
           records: recordsRef.current,
           requireUsernameForRemote: true,
         });
-        setProfile(syncRes.profile);
+        const syncedWithSide: PlayerProfile = {
+          ...syncRes.profile,
+          preferredSide: chosenSide,
+        };
+        persistPlayerProfile(syncedWithSide);
+        setProfile(syncedWithSide);
         if (
-          syncRes.profile.username &&
+          syncedWithSide.username &&
           (!player1Name.trim() || player1Name === activeProfile.username)
         ) {
-          setPlayer1Name(syncRes.profile.username);
+          setPlayer1Name(syncedWithSide.username);
         }
         if (!syncRes.ok) {
           setOnlineLobbyPhase(
@@ -706,11 +797,11 @@ export default function App() {
           setOnlineLobbySuggestions(syncRes.suggestions);
           return;
         }
-        activeProfile = syncRes.profile;
+        activeProfile = syncedWithSide;
       }
 
       setOnlineLobbyPhase('searching');
-      const result = await findOrCreateMatch(activeProfile);
+      const result = await findOrCreateMatch(activeProfile, chosenSide);
       if (!result.ok || !result.data) {
         setOnlineLobbyPhase(result.offline ? 'offline' : 'error');
         setOnlineLobbyError(
@@ -720,6 +811,15 @@ export default function App() {
       }
 
       const { match, opponent } = result.data;
+      const bcProfileId = getBrainCloudProfileId();
+      if (bcProfileId && bcProfileId !== profileRef.current.id) {
+        const syncedIdProfile: PlayerProfile = {
+          ...activeProfile,
+          id: bcProfileId,
+        };
+        persistPlayerProfile(syncedIdProfile);
+        setProfile(syncedIdProfile);
+      }
       onlineProfileSyncedMatchIdRef.current = null;
       setOnlineMatch(match);
       setOnlineOpponent(opponent);
@@ -745,38 +845,50 @@ export default function App() {
         setOnlineLobbyPhase('waiting');
       }
     },
-    [player1Name, soundEnabled]
+    [player1Name, selectedOnlineSide, soundEnabled]
   );
 
-  const handleOpenOnlinePlay = useCallback(() => {
-    setIsDropdownOpen(false);
-    setOnlineLobbySuggestions(undefined);
-    setOnlineLobbyError(null);
-    setOnlineLobbyOpen(true);
+  const handleOpenOnlinePlay = useCallback(
+    (preferredSide?: PlayerSide) => {
+      setIsDropdownOpen(false);
+      setOnlineLobbySuggestions(undefined);
+      setOnlineLobbyError(null);
+      setOnlineLobbyOpen(true);
 
-    if (!isSupabaseConfigured() || !isNetworkOnline()) {
-      setOnlineLobbyPhase('offline');
-      setOnlineLobbyError(
-        !isSupabaseConfigured()
-          ? 'تنظیمات اتصال به سرور آنلاین در این نسخه فعال نیست؛ تمام بخش‌های آفلاین ۱۰۰٪ در دسترس هستند.'
-          : 'اتصال اینترنت برقرار نیست؛ برای بازی آنلاین اینترنت دستگاه را متصل کنید.'
-      );
-      return;
-    }
+      const nextSide: PlayerSide =
+        preferredSide === 'div' || preferredSide === 'lashkar'
+          ? preferredSide
+          : profileRef.current.preferredSide ?? selectedOnlineSide;
+      setSelectedOnlineSide(nextSide);
 
-    if (!profileRef.current.username.trim()) {
-      setOnlineLobbyPhase('need-username');
-      return;
-    }
+      if (!isBrainCloudConfigured() || !isNetworkOnline()) {
+        setOnlineLobbyPhase('offline');
+        setOnlineLobbyError(
+          !isBrainCloudConfigured()
+            ? 'تنظیمات اتصال به سرور brainCloud در این نسخه وارد نشده است؛ تمام بخش‌های آفلاین ۱۰۰٪ در دسترس هستند.'
+            : 'اتصال اینترنت برقرار نیست؛ برای بازی آنلاین اینترنت دستگاه را متصل کنید.'
+        );
+        return;
+      }
 
-    void handleStartOnlineSearch();
-  }, [handleStartOnlineSearch]);
+      if (!profileRef.current.username.trim()) {
+        setOnlineLobbyPhase('need-username');
+        return;
+      }
+
+      if (!preferredSide) {
+        setOnlineLobbyPhase('select-role');
+        return;
+      }
+
+      void handleStartOnlineSearch(undefined, preferredSide);
+    },
+    [handleStartOnlineSearch, selectedOnlineSide]
+  );
 
   const handleCancelOnlineSearch = useCallback(async () => {
     const waitingMatch = onlineMatchRef.current;
-    if (waitingMatch && waitingMatch.status === 'waiting') {
-      await leaveOrForfeitMatch(waitingMatch.id, profileRef.current.id, 'waiting');
-    }
+    await leaveOrForfeitMatch(waitingMatch, profileRef.current, 'waiting');
     setOnlineMatch(null);
     setOnlineOpponent(null);
     setOnlineLobbyOpen(false);
@@ -908,7 +1020,7 @@ export default function App() {
       activeOnline.status === 'playing' &&
       action !== 'restart'
     ) {
-      void leaveOrForfeitMatch(activeOnline.id, profileRef.current.id, 'playing').then((res) => {
+      void leaveOrForfeitMatch(activeOnline, profileRef.current, 'playing').then((res) => {
         if (res.data) {
           void syncOnlineOutcomeToProfile(res.data);
         }
@@ -975,17 +1087,15 @@ export default function App() {
           }
 
           void submitMove({
-            matchId: onlineMatch.id,
-            playerId: profile.id,
+            match: onlineMatch,
+            player: profileRef.current,
             nextState,
-            playerDivId: onlineMatch.player_div,
-            playerLashkarId: onlineMatch.player_lashkar,
           }).then((res) => {
             setIsSubmittingOnlineMove(false);
             if (!res.ok || !res.data) {
               setGameState(prevState);
               setOnlineMoveError(
-                res.error ?? 'ارسال حرکت به سرور انجام نشد؛ لطفاً دوباره تلاش کنید.'
+                res.error ?? 'ارسال حرکت به سرور brainCloud انجام نشد؛ لطفاً دوباره تلاش کنید.'
               );
               return;
             }
@@ -1153,7 +1263,10 @@ export default function App() {
     setIsDropdownOpen(false);
     setProfileFeedback(null);
     setIsProfileOpen(true);
-  }, []);
+    if (profileRef.current.pendingSync || !profileRef.current.lastSyncedAt) {
+      void silentBackgroundSync(profileRef.current, recordsRef.current);
+    }
+  }, [silentBackgroundSync]);
 
   const handleSaveProfile = useCallback(
     async (username: string, avatarId: string) => {
@@ -1187,38 +1300,11 @@ export default function App() {
     [profile, records, player1Name]
   );
 
-  const handleSyncProfileRecords = useCallback(
-    async (usernameDraft: string, avatarIdDraft: string) => {
-      setIsProfileSyncing(true);
-      try {
-        const result = await saveAndSyncPlayerProfile(profile, {
-          username: usernameDraft,
-          avatarId: avatarIdDraft,
-          records,
-          requireUsernameForRemote: true,
-        });
-        setProfile(result.profile);
-        if (result.profile.username && (!player1Name.trim() || player1Name === profile.username)) {
-          setPlayer1Name(result.profile.username);
-        }
-        if (!result.ok) {
-          setProfileFeedback({
-            type: 'error',
-            text: result.error ?? 'همگام‌سازی انجام نشد.',
-            suggestions: result.suggestions,
-          });
-          return;
-        }
-        setProfileFeedback({
-          type: result.synced ? 'success' : 'info',
-          text: result.message ?? 'رکوردها به‌روزرسانی شدند.',
-        });
-      } finally {
-        setIsProfileSyncing(false);
-      }
-    },
-    [profile, records, player1Name]
-  );
+  const handleEnsureAutoSynced = useCallback(async () => {
+    if (profileRef.current.pendingSync || !profileRef.current.lastSyncedAt) {
+      await silentBackgroundSync(profileRef.current, recordsRef.current);
+    }
+  }, [silentBackgroundSync]);
 
   const handleSwitchProfileAccount = useCallback(() => {
     const oldUsername = profile.username;
@@ -1240,6 +1326,7 @@ export default function App() {
       initialTab={leaderboardState.tab}
       records={records}
       currentPlayerId={profile.id}
+      onEnsureSynced={handleEnsureAutoSynced}
       onClose={() => setLeaderboardState((prev) => ({ ...prev, open: false }))}
     />
   );
@@ -1253,7 +1340,6 @@ export default function App() {
       feedback={profileFeedback}
       onClose={() => setIsProfileOpen(false)}
       onSaveProfile={handleSaveProfile}
-      onSyncRecords={handleSyncProfileRecords}
       onSwitchAccount={handleSwitchProfileAccount}
     />
   );
@@ -1263,9 +1349,14 @@ export default function App() {
       isOpen={onlineLobbyOpen}
       phase={onlineLobbyPhase}
       profile={profile}
+      selectedSide={selectedOnlineSide}
       assignedSide={myOnlineSide}
       errorMessage={onlineLobbyError}
       suggestions={onlineLobbySuggestions}
+      onSelectSide={(side) => {
+        setSelectedOnlineSide(side);
+        setHumanSide(side);
+      }}
       onStartSearch={handleStartOnlineSearch}
       onCancelSearch={handleCancelOnlineSearch}
       onClose={() => {
@@ -2154,7 +2245,7 @@ export default function App() {
         recordScore={lastWinMeta.score}
         onlineSummary={onlineSummary}
         onRestart={handleRestart}
-        onFindNewOnlineMatch={handleOpenOnlinePlay}
+        onFindNewOnlineMatch={() => handleOpenOnlinePlay()}
         onNextStage={handleNextStage}
         onOpenStageList={handleOpenStageList}
         onOpenLeaderboard={() =>

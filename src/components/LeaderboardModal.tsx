@@ -11,14 +11,21 @@ import {
 import { STAGE_TIERS, STAGES, StageTierNumber } from '../game/stages';
 import { toPersianNumber } from '../game/engine';
 import { AIDifficulty, RecordsStore } from '../game/types';
-import { SupabasePlayerRow } from '../services/authProfile';
-import { getLeaderboard } from '../services/onlineGame';
+import { PlayerSummaryRow } from '../services/authProfile';
+import {
+  SoloLeaderboardRow,
+  StagesLeaderboardRow,
+  getLeaderboard,
+  getSoloLeaderboard,
+  getStagesLeaderboard,
+} from '../services/onlineGame';
 
 interface LeaderboardModalProps {
   isOpen: boolean;
   initialTab?: 'stages' | 'competitive' | 'online';
   records: RecordsStore;
   currentPlayerId?: string;
+  onEnsureSynced?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -33,18 +40,37 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   initialTab = 'stages',
   records,
   currentPlayerId,
+  onEnsureSynced,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'stages' | 'competitive' | 'online'>(initialTab);
+  const [stagesSource, setStagesSource] = useState<'local' | 'global'>('local');
+  const [soloSource, setSoloSource] = useState<'local' | 'global'>('local');
   const [tierFilter, setTierFilter] = useState<'all' | StageTierNumber>('all');
   const [compFilter, setCompFilter] = useState<'all' | 'ai_lashkar' | 'ai_div' | 'local'>('all');
-  const [onlineRows, setOnlineRows] = useState<SupabasePlayerRow[]>([]);
+
+  const [onlineRows, setOnlineRows] = useState<PlayerSummaryRow[]>([]);
   const [onlineLoading, setOnlineLoading] = useState(false);
   const [onlineError, setOnlineError] = useState<string | null>(null);
+
+  const [stagesGlobalRows, setStagesGlobalRows] = useState<StagesLeaderboardRow[]>([]);
+  const [stagesGlobalLoading, setStagesGlobalLoading] = useState(false);
+  const [stagesGlobalError, setStagesGlobalError] = useState<string | null>(null);
+
+  const [soloGlobalRows, setSoloGlobalRows] = useState<SoloLeaderboardRow[]>([]);
+  const [soloGlobalLoading, setSoloGlobalLoading] = useState(false);
+  const [soloGlobalError, setSoloGlobalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
 
   const loadOnlineLeaderboard = async () => {
     setOnlineLoading(true);
     setOnlineError(null);
+    await onEnsureSynced?.().catch(() => {});
     const res = await getLeaderboard(25);
     if (!res.ok) {
       setOnlineError(res.error ?? 'دریافت جدول آنلاین امکان‌پذیر نیست.');
@@ -55,11 +81,44 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
     setOnlineLoading(false);
   };
 
-  useEffect(() => {
-    if (isOpen && activeTab === 'online') {
-      void loadOnlineLeaderboard();
+  const loadStagesGlobalLeaderboard = async () => {
+    setStagesGlobalLoading(true);
+    setStagesGlobalError(null);
+    await onEnsureSynced?.().catch(() => {});
+    const res = await getStagesLeaderboard(25);
+    if (!res.ok) {
+      setStagesGlobalError(res.error ?? 'دریافت جدول جهانی بازی مرحله‌ای امکان‌پذیر نیست.');
+      setStagesGlobalRows([]);
+    } else {
+      setStagesGlobalRows(res.players);
     }
-  }, [isOpen, activeTab]);
+    setStagesGlobalLoading(false);
+  };
+
+  const loadSoloGlobalLeaderboard = async () => {
+    setSoloGlobalLoading(true);
+    setSoloGlobalError(null);
+    await onEnsureSynced?.().catch(() => {});
+    const res = await getSoloLeaderboard(25);
+    if (!res.ok) {
+      setSoloGlobalError(res.error ?? 'دریافت جدول جهانی تک‌نفره امکان‌پذیر نیست.');
+      setSoloGlobalRows([]);
+    } else {
+      setSoloGlobalRows(res.players);
+    }
+    setSoloGlobalLoading(false);
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (activeTab === 'online') {
+      void loadOnlineLeaderboard();
+    } else if (activeTab === 'stages' && stagesSource === 'global') {
+      void loadStagesGlobalLeaderboard();
+    } else if (activeTab === 'competitive' && soloSource === 'global') {
+      void loadSoloGlobalLeaderboard();
+    }
+  }, [isOpen, activeTab, stagesSource, soloSource]);
 
   const stageStats = useMemo(() => getStageSummaryStats(records, STAGES), [records]);
 
@@ -140,7 +199,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                   : 'text-stone-600 hover:text-stone-900'
               }`}
             >
-              رکوردهای آفلاین
+              رکوردهای تک‌نفره
             </button>
             <button
               type="button"
@@ -163,7 +222,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs text-stone-600">
-                  رتبه‌بندی بازیکنان آنلاین بر اساس امتیاز Elo در سرور Supabase
+                  رتبه‌بندی جهانی بازیکنان آنلاین بر اساس امتیاز Elo در سرویس brainCloud
                 </p>
                 <button
                   type="button"
@@ -246,6 +305,122 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             </div>
           ) : activeTab === 'stages' ? (
             <>
+              {/* Local vs Global Switcher */}
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-stone-900/6 border border-stone-900/10">
+                <button
+                  type="button"
+                  onClick={() => setStagesSource('local')}
+                  className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    stagesSource === 'local'
+                      ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  رکوردهای این دستگاه
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStagesSource('global')}
+                  className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 ${
+                    stagesSource === 'global'
+                      ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                  <span>جدول جهانی سرور</span>
+                </button>
+              </div>
+
+              {stagesSource === 'global' ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-stone-600">
+                      برترین بازیکنان ۵۰ معمای محاصره بر اساس مجموع امتیاز مراحل در brainCloud
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void loadStagesGlobalLeaderboard()}
+                      disabled={stagesGlobalLoading}
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-900/15 bg-white text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${stagesGlobalLoading ? 'animate-spin' : ''}`}
+                      />
+                      <span>بروزرسانی</span>
+                    </button>
+                  </div>
+
+                  {stagesGlobalLoading ? (
+                    <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-8 text-center space-y-2">
+                      <Loader2 className="w-7 h-7 text-teal-800 animate-spin mx-auto" />
+                      <p className="text-xs text-stone-600">در حال دریافت رتبه‌بندی مرحله‌ای...</p>
+                    </div>
+                  ) : stagesGlobalError ? (
+                    <div className="rounded-2xl bg-amber-50/90 border border-amber-300/70 p-6 text-center space-y-2">
+                      <WifiOff className="w-8 h-8 text-amber-800 mx-auto" />
+                      <p className="text-sm font-bold text-stone-900">جدول جهانی مرحله‌ای در دسترس نیست</p>
+                      <p className="text-xs text-stone-700 leading-5">{stagesGlobalError}</p>
+                    </div>
+                  ) : stagesGlobalRows.length === 0 ? (
+                    <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-6 text-center space-y-2">
+                      <Award className="w-8 h-8 text-amber-700 mx-auto" />
+                      <p className="text-sm font-semibold text-stone-800">
+                        هنوز امتیازی در جدول جهانی مرحله‌ای ثبت نشده است.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {stagesGlobalRows.map((p, idx) => {
+                        const isSelf = currentPlayerId === p.id;
+                        return (
+                          <div
+                            key={p.id}
+                            className={`rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 border ${
+                              isSelf
+                                ? 'bg-teal-50/90 border-teal-700/40'
+                                : 'bg-white/80 border-stone-900/10'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 tabular-nums ${
+                                  idx === 0
+                                    ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                    : idx === 1
+                                    ? 'bg-stone-200 text-stone-700'
+                                    : idx === 2
+                                    ? 'bg-orange-100 text-orange-800'
+                                    : 'bg-stone-100 text-stone-600'
+                                }`}
+                              >
+                                {idx < 3 ? <Medal className="w-4 h-4" /> : toPersianNumber(idx + 1)}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-stone-900 truncate">
+                                  {p.username} {isSelf ? '· شما' : ''}
+                                </div>
+                                <div className="text-[11px] text-stone-500 tabular-nums">
+                                  {toPersianNumber(p.solvedCount)}/۵۰ مرحله ·{' '}
+                                  {toPersianNumber(p.totalStars)} ستاره
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="text-left shrink-0 tabular-nums">
+                              <div className="text-sm font-extrabold text-amber-900">
+                                {formatScore(p.score)}
+                              </div>
+                              <div className="text-[10px] text-stone-500">امتیاز کل</div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+              <>
               {/* Stage Summary Stats */}
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="rounded-xl bg-[#F5EFE4] border border-stone-900/10 p-3 text-center">
@@ -363,9 +538,133 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                   ))}
                 </div>
               )}
+              </>
+              )}
             </>
           ) : (
             <>
+              {/* Local vs Global Switcher */}
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-stone-900/6 border border-stone-900/10">
+                <button
+                  type="button"
+                  onClick={() => setSoloSource('local')}
+                  className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    soloSource === 'local'
+                      ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  رکوردهای این دستگاه
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSoloSource('global')}
+                  className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 ${
+                    soloSource === 'global'
+                      ? 'bg-[#FAF6EE] text-stone-900 shadow-sm'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                  <span>جدول جهانی تک‌نفره</span>
+                </button>
+              </div>
+
+              {soloSource === 'global' ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-stone-600">
+                      بهترین رکوردهای بازی تک‌نفره (مقابل هوش مصنوعی) بر اساس امتیاز در brainCloud
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void loadSoloGlobalLeaderboard()}
+                      disabled={soloGlobalLoading}
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-900/15 bg-white text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${soloGlobalLoading ? 'animate-spin' : ''}`}
+                      />
+                      <span>بروزرسانی</span>
+                    </button>
+                  </div>
+
+                  {soloGlobalLoading ? (
+                    <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-8 text-center space-y-2">
+                      <Loader2 className="w-7 h-7 text-teal-800 animate-spin mx-auto" />
+                      <p className="text-xs text-stone-600">در حال دریافت رتبه‌بندی تک‌نفره...</p>
+                    </div>
+                  ) : soloGlobalError ? (
+                    <div className="rounded-2xl bg-amber-50/90 border border-amber-300/70 p-6 text-center space-y-2">
+                      <WifiOff className="w-8 h-8 text-amber-800 mx-auto" />
+                      <p className="text-sm font-bold text-stone-900">جدول جهانی تک‌نفره در دسترس نیست</p>
+                      <p className="text-xs text-stone-700 leading-5">{soloGlobalError}</p>
+                    </div>
+                  ) : soloGlobalRows.length === 0 ? (
+                    <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/10 p-6 text-center space-y-2">
+                      <Trophy className="w-8 h-8 text-amber-700 mx-auto" />
+                      <p className="text-sm font-semibold text-stone-800">
+                        هنوز رکوردی در جدول جهانی تک‌نفره ثبت نشده است.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {soloGlobalRows.map((p, idx) => {
+                        const isSelf = currentPlayerId === p.id;
+                        return (
+                          <div
+                            key={p.id}
+                            className={`rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 border ${
+                              isSelf
+                                ? 'bg-teal-50/90 border-teal-700/40'
+                                : 'bg-white/80 border-stone-900/10'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 tabular-nums ${
+                                  idx === 0
+                                    ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                    : idx === 1
+                                    ? 'bg-stone-200 text-stone-700'
+                                    : idx === 2
+                                    ? 'bg-orange-100 text-orange-800'
+                                    : 'bg-stone-100 text-stone-600'
+                                }`}
+                              >
+                                {idx < 3 ? <Medal className="w-4 h-4" /> : toPersianNumber(idx + 1)}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-stone-900 truncate">
+                                  {p.username} {isSelf ? '· شما' : ''}
+                                </div>
+                                <div className="text-[11px] text-stone-500 tabular-nums">
+                                  {p.side === 'lashkar' ? 'لشکر' : 'دیو'} ·{' '}
+                                  {DIFFICULTY_LABELS[p.difficulty]} ·{' '}
+                                  {toPersianNumber(p.bestMoves)} حرکت
+                                  {p.bestTimeSeconds > 0 ? (
+                                    <>
+                                      {' '}· <span dir="ltr">{formatDuration(p.bestTimeSeconds)}</span>
+                                    </>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="text-left shrink-0 tabular-nums">
+                              <div className="text-sm font-extrabold text-amber-900">
+                                {formatScore(p.score)}
+                              </div>
+                              <div className="text-[10px] text-stone-500">بهترین امتیاز</div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+              <>
               <p className="text-xs text-stone-600">
                 رتبه‌بندی بر اساس <strong>کمترین تعداد حرکت و کمترین زمان صرف‌شده</strong> تا رسیدن به پیروزی مرتب شده است.
               </p>
@@ -467,6 +766,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                     );
                   })}
                 </div>
+              )}
+              </>
               )}
             </>
           )}

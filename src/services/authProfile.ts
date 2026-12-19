@@ -1,6 +1,20 @@
 import { DEFAULT_AVATAR_ID } from '../game/avatars';
-import type { RecordsStore } from '../game/types';
-import { getSupabaseClient, isNetworkOnline, isSupabaseConfigured } from './supabaseClient';
+import { getCompetitiveRecordScore, getStageSummaryStats } from '../game/records';
+import { STAGES } from '../game/stages';
+import type { PlayerSide, RecordsStore } from '../game/types';
+import {
+  LEADERBOARD_ID,
+  PLAYER_PROFILE_ENTITY_TYPE,
+  SOLO_LEADERBOARD_ID,
+  STAGES_LEADERBOARD_ID,
+  callAuthenticatedBrainCloud,
+  ensureBrainCloudAuthenticated,
+  getBrainCloudProfileId,
+  isBrainCloudConfigured,
+  isNetworkOnline,
+  mapBrainCloudError,
+  resetBrainCloudSession,
+} from './brainCloudClient';
 
 const PROFILE_STORAGE_KEY = 'div_lashkar_player_profile_v1';
 
@@ -20,18 +34,22 @@ export interface PlayerProfile {
   wins: number;
   losses: number;
   puzzlesSolved: number;
+  preferredSide?: PlayerSide;
+  entityId?: string | null;
+  entityVersion?: number;
   pendingSync: boolean;
   lastSyncedAt: number | null;
   updatedAt: number;
 }
 
-export interface SupabasePlayerRow {
+export interface PlayerSummaryRow {
   id: string;
   username: string;
   rating: number;
   wins: number;
   losses: number;
   puzzles_solved: number;
+  avatarId?: string;
 }
 
 export interface ProfileSyncResult {
@@ -44,6 +62,17 @@ export interface ProfileSyncResult {
   duplicateUsername?: boolean;
   suggestions?: string[];
   requiresUsername?: boolean;
+}
+
+interface StoredBrainCloudEntityData {
+  username: string;
+  avatarId: string;
+  rating: number;
+  wins: number;
+  losses: number;
+  puzzlesSolved: number;
+  preferredSide?: PlayerSide;
+  updatedAt: number;
 }
 
 export function generatePlayerId(): string {
@@ -139,13 +168,19 @@ export function loadPlayerProfile(records?: RecordsStore, fallbackName = ''): Pl
           : computedRating;
 
       const hydrated: PlayerProfile = {
-        id: typeof parsed.id === 'string' && parsed.id.length >= 16 ? parsed.id : generatePlayerId(),
+        id: typeof parsed.id === 'string' && parsed.id.length >= 8 ? parsed.id : generatePlayerId(),
         username: typeof parsed.username === 'string' ? parsed.username : fallbackName.trim(),
         avatarId: typeof parsed.avatarId === 'string' ? parsed.avatarId : DEFAULT_AVATAR_ID,
         rating,
         wins,
         losses,
         puzzlesSolved,
+        preferredSide:
+          parsed.preferredSide === 'div' || parsed.preferredSide === 'lashkar'
+            ? parsed.preferredSide
+            : undefined,
+        entityId: typeof parsed.entityId === 'string' ? parsed.entityId : null,
+        entityVersion: typeof parsed.entityVersion === 'number' ? parsed.entityVersion : -1,
         pendingSync: Boolean(parsed.pendingSync) || puzzlesSolved > storedPuzzles,
         lastSyncedAt: typeof parsed.lastSyncedAt === 'number' ? parsed.lastSyncedAt : null,
         updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
@@ -165,6 +200,8 @@ export function loadPlayerProfile(records?: RecordsStore, fallbackName = ''): Pl
     wins: 0,
     losses: 0,
     puzzlesSolved: stageSolvedFromStore,
+    entityId: null,
+    entityVersion: -1,
     pendingSync: stageSolvedFromStore > 0,
     lastSyncedAt: null,
     updatedAt: Date.now(),
@@ -175,7 +212,7 @@ export function loadPlayerProfile(records?: RecordsStore, fallbackName = ''): Pl
 
 export function deriveSyncStatus(profile: PlayerProfile, isSyncingNow = false): SyncStatus {
   if (isSyncingNow) return 'syncing';
-  if (!isSupabaseConfigured()) return 'unconfigured';
+  if (!isBrainCloudConfigured()) return 'unconfigured';
   if (!isNetworkOnline()) return 'offline';
   if (profile.lastSyncedAt && !profile.pendingSync) return 'synced';
   return 'idle';
@@ -240,11 +277,175 @@ export function importLocalStageRecordsIntoProfile(
   return next;
 }
 
-function isDuplicateUsernameError(error: { code?: string; message?: string } | null | undefined): boolean {
-  if (!error) return false;
-  if (error.code === '23505') return true;
-  const msg = (error.message ?? '').toLowerCase();
-  return msg.includes('duplicate') || msg.includes('unique') || msg.includes('players_username_key');
+export async function syncProfileEntityStats(profile: PlayerProfile): Promise<{
+  entityId: string | null;
+  entityVersion: number;
+  merged: Pick<PlayerProfile, 'rating' | 'wins' | 'losses' | 'puzzlesSolved'>;
+}> {
+  const readRes = await callAuthenticatedBrainCloud((wrapper, cb) => {
+    wrapper.brainCloudClient.entity.getEntitiesByType(PLAYER_PROFILE_ENTITY_TYPE, cb);
+  });
+
+  const existingList: Array<{
+    entityId: string;
+    version: number;
+    data?: Partial<StoredBrainCloudEntityData>;
+  }> = readRes.data?.entities ?? [];
+
+  const existing = existingList[0];
+  const remoteData = existing?.data ?? {};
+
+  const mergedWins = Math.max(profile.wins, typeof remoteData.wins === 'number' ? remoteData.wins : 0);
+  const mergedLosses = Math.max(
+    profile.losses,
+    typeof remoteData.losses === 'number' ? remoteData.losses : 0
+  );
+  const mergedPuzzles = Math.max(
+    profile.puzzlesSolved,
+    typeof remoteData.puzzlesSolved === 'number' ? remoteData.puzzlesSolved : 0
+  );
+  const remoteRating = typeof remoteData.rating === 'number' ? remoteData.rating : 1000;
+  const mergedRating = Math.max(
+    profile.rating,
+    remoteRating,
+    computePlayerRating(mergedWins, mergedLosses, mergedPuzzles)
+  );
+
+  const payload: StoredBrainCloudEntityData = {
+    username: profile.username,
+    avatarId: profile.avatarId,
+    rating: mergedRating,
+    wins: mergedWins,
+    losses: mergedLosses,
+    puzzlesSolved: mergedPuzzles,
+    preferredSide: profile.preferredSide ?? remoteData.preferredSide,
+    updatedAt: Date.now(),
+  };
+
+  // ACL { other: 1 } lets opponents read basic stats (read-only) while only owner can write
+  const publicReadAcl = { other: 1 };
+
+  if (existing?.entityId) {
+    const updateRes = await callAuthenticatedBrainCloud((wrapper, cb) => {
+      wrapper.brainCloudClient.entity.updateEntity(
+        existing.entityId,
+        PLAYER_PROFILE_ENTITY_TYPE,
+        payload,
+        publicReadAcl,
+        -1,
+        cb
+      );
+    });
+    return {
+      entityId: existing.entityId,
+      entityVersion: updateRes.data?.version ?? existing.version + 1,
+      merged: {
+        rating: mergedRating,
+        wins: mergedWins,
+        losses: mergedLosses,
+        puzzlesSolved: mergedPuzzles,
+      },
+    };
+  }
+
+  const createRes = await callAuthenticatedBrainCloud((wrapper, cb) => {
+    wrapper.brainCloudClient.entity.createEntity(
+      PLAYER_PROFILE_ENTITY_TYPE,
+      payload,
+      publicReadAcl,
+      cb
+    );
+  });
+
+  return {
+    entityId: createRes.data?.entityId ?? null,
+    entityVersion: createRes.data?.version ?? 1,
+    merged: {
+      rating: mergedRating,
+      wins: mergedWins,
+      losses: mergedLosses,
+      puzzlesSolved: mergedPuzzles,
+    },
+  };
+}
+
+export async function syncOfflineLeaderboards(
+  profile: PlayerProfile,
+  records: RecordsStore
+): Promise<{ stagesPosted: boolean; soloPosted: boolean }> {
+  if (!isBrainCloudConfigured() || !isNetworkOnline()) {
+    return { stagesPosted: false, soloPosted: false };
+  }
+
+  let stagesPosted = false;
+  let soloPosted = false;
+  const cleanName = profile.username.trim() || 'بازیکن مهمان';
+
+  // 1. Separate global leaderboard for 50-stage puzzle mode (total score)
+  const stageStats = getStageSummaryStats(records, STAGES);
+  if (stageStats.solvedCount > 0 && stageStats.totalScore > 0) {
+    try {
+      await callAuthenticatedBrainCloud((w, cb) => {
+        w.brainCloudClient.socialLeaderboard.postScoreToLeaderboard(
+          STAGES_LEADERBOARD_ID,
+          Math.max(0, Math.round(stageStats.totalScore)),
+          {
+            username: cleanName,
+            avatarId: profile.avatarId,
+            solvedCount: stageStats.solvedCount,
+            totalStars: stageStats.totalStars,
+            totalBestMoves: stageStats.totalBestMoves,
+            totalBestTimeSeconds: stageStats.totalBestTimeSeconds,
+            perfectCount: stageStats.perfectCount,
+          },
+          cb
+        );
+      });
+      stagesPosted = true;
+    } catch {
+      // Non-fatal if div_o_lashkar_stages leaderboard is not created yet
+    }
+  }
+
+  // 2. Separate global leaderboard for single-player AI mode (highest win score)
+  const aiRecords = records.competitiveRecords.filter((r) => r.mode === 'ai');
+  if (aiRecords.length > 0) {
+    let bestAiRecord = aiRecords[0];
+    let bestAiScore = getCompetitiveRecordScore(aiRecords[0]);
+    for (let i = 1; i < aiRecords.length; i += 1) {
+      const candidateScore = getCompetitiveRecordScore(aiRecords[i]);
+      if (candidateScore > bestAiScore) {
+        bestAiScore = candidateScore;
+        bestAiRecord = aiRecords[i];
+      }
+    }
+
+    if (bestAiScore > 0) {
+      try {
+        await callAuthenticatedBrainCloud((w, cb) => {
+          w.brainCloudClient.socialLeaderboard.postScoreToLeaderboard(
+            SOLO_LEADERBOARD_ID,
+            Math.max(0, Math.round(bestAiScore)),
+            {
+              username: cleanName,
+              avatarId: profile.avatarId,
+              bestMoves: bestAiRecord.moves,
+              bestTimeSeconds: bestAiRecord.durationSeconds ?? 0,
+              side: bestAiRecord.side,
+              difficulty: bestAiRecord.difficulty ?? 'medium',
+              totalAiWins: aiRecords.length,
+            },
+            cb
+          );
+        });
+        soloPosted = true;
+      } catch {
+        // Non-fatal if div_o_lashkar_solo leaderboard is not created yet
+      }
+    }
+  }
+
+  return { stagesPosted, soloPosted };
 }
 
 export async function saveAndSyncPlayerProfile(
@@ -275,7 +476,6 @@ export async function saveAndSyncPlayerProfile(
         error: validation.error,
       };
     }
-    // Avatar-only or guest local save without a username yet
     const guestLocal: PlayerProfile = {
       ...baseUpdated,
       avatarId: desiredAvatarId,
@@ -300,14 +500,14 @@ export async function saveAndSyncPlayerProfile(
   };
   persistPlayerProfile(localSaved);
 
-  if (!isSupabaseConfigured()) {
+  if (!isBrainCloudConfigured()) {
     return {
       ok: true,
       synced: false,
       status: 'unconfigured',
       profile: localSaved,
       message:
-        'نام و آواتار روی دستگاه ذخیره شد. متغیرهای اتصال آنلاین تنظیم نشده‌اند، بنابراین برنامه به‌صورت آفلاین ادامه می‌دهد.',
+        'نام و آواتار روی دستگاه ذخیره شد. متغیرهای brainCloud تنظیم نشده‌اند، بنابراین برنامه به‌صورت ۱۰۰٪ آفلاین کار می‌کند.',
     };
   }
 
@@ -318,166 +518,105 @@ export async function saveAndSyncPlayerProfile(
       status: 'offline',
       profile: localSaved,
       message:
-        'اتصال اینترنت برقرار نیست؛ تغییرات و رکوردها روی دستگاه ذخیره شدند و پس از اتصال همگام‌سازی می‌شوند.',
-    };
-  }
-
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    return {
-      ok: true,
-      synced: false,
-      status: 'unconfigured',
-      profile: localSaved,
-      message: 'بخش آنلاین در این نسخه فعال نیست و اطلاعات شما به‌صورت آفلاین ذخیره شد.',
+        'اتصال اینترنت برقرار نیست؛ تغییرات و رکوردها روی دستگاه ذخیره شدند و پس از اتصال با brainCloud همگام‌سازی می‌شوند.',
     };
   }
 
   try {
-    // 1. Prefer SECURITY DEFINER RPC (safe with strict RLS on players table)
-    const { data: rpcRow, error: rpcError } = await supabase.rpc('sync_player_profile', {
-      p_player_id: localSaved.id,
-      p_username: validation.cleaned,
-      p_puzzles_solved: localSaved.puzzlesSolved,
+    const wrapper = await ensureBrainCloudAuthenticated();
+    if (!wrapper) {
+      return {
+        ok: true,
+        synced: false,
+        status: 'offline',
+        profile: localSaved,
+        message: 'اتصال به سرور brainCloud در دسترس نیست؛ اطلاعات روی دستگاه ذخیره شد.',
+      };
+    }
+
+    const remoteProfileId = getBrainCloudProfileId() ?? localSaved.id;
+
+    // 1. Update display name in brainCloud PlayerState
+    await callAuthenticatedBrainCloud((w, cb) => {
+      w.brainCloudClient.playerState.updateUserName(validation.cleaned, cb);
     });
 
-    if (!rpcError && rpcRow) {
-      const syncedProfile: PlayerProfile = {
-        id: rpcRow.id,
-        username: rpcRow.username,
+    // 2. Sync profile entity (puzzlesSolved, wins, losses, rating, avatarId)
+    const entitySync = await syncProfileEntityStats({
+      ...localSaved,
+      id: remoteProfileId,
+    });
+
+    // 3. Publish summary friend data so matchmaking opponents & leaderboard show avatar/stats/role
+    await callAuthenticatedBrainCloud((w, cb) => {
+      const summaryData: Record<string, unknown> = {
+        username: validation.cleaned,
         avatarId: desiredAvatarId,
-        rating: rpcRow.rating,
-        wins: rpcRow.wins,
-        losses: rpcRow.losses,
-        puzzlesSolved: rpcRow.puzzles_solved,
-        pendingSync: false,
-        lastSyncedAt: Date.now(),
-        updatedAt: Date.now(),
+        rating: entitySync.merged.rating,
+        wins: entitySync.merged.wins,
+        losses: entitySync.merged.losses,
+        puzzlesSolved: entitySync.merged.puzzlesSolved,
       };
-      persistPlayerProfile(syncedProfile);
-
-      return {
-        ok: true,
-        synced: true,
-        status: 'synced',
-        profile: syncedProfile,
-        message: 'پروفایل و رکوردهای محلی شما با موفقیت با سرور همگام‌سازی شدند.',
-      };
-    }
-
-    if (rpcError) {
-      if (isDuplicateUsernameError(rpcError)) {
-        return {
-          ok: false,
-          synced: false,
-          duplicateUsername: true,
-          status: 'error',
-          profile: current.username ? { ...current, avatarId: desiredAvatarId } : localSaved,
-          error: `نام کاربری «${validation.cleaned}» قبلاً توسط بازیکن دیگری ثبت شده است. لطفاً نام دیگری انتخاب کنید.`,
-          suggestions: buildUsernameSuggestions(validation.cleaned),
-        };
+      if (localSaved.preferredSide) {
+        summaryData.preferredRole = localSaved.preferredSide;
       }
-      // If RPC doesn't exist in older schema, fallback to direct table lookup + insert
-      const errMsg = (rpcError.message ?? '').toLowerCase();
-      if (!errMsg.includes('could not find the function') && rpcError.code !== 'PGRST202') {
-        throw rpcError;
-      }
-    }
+      w.brainCloudClient.playerState.updateSummaryFriendData(summaryData, cb);
+    }).catch(() => {
+      // Non-fatal metadata update
+    });
 
-    // 2. Fallback path for Phase-1-only table without RPCs
-    const { data: takenRow, error: lookupError } = await supabase
-      .from('players')
-      .select('id, username')
-      .eq('username', validation.cleaned)
-      .maybeSingle();
+    // 4. Sync matchmaking player rating
+    await callAuthenticatedBrainCloud((w, cb) => {
+      w.brainCloudClient.matchMaking.setPlayerRating(entitySync.merged.rating, cb);
+    }).catch(() => {
+      // Non-fatal if MatchMaking is not yet enabled in portal
+    });
 
-    if (lookupError) {
-      throw lookupError;
-    }
+    // 5. Submit current online rating to global online leaderboard (non-fatal if leaderboard isn't created yet)
+    await callAuthenticatedBrainCloud((w, cb) => {
+      w.brainCloudClient.socialLeaderboard.postScoreToLeaderboard(
+        LEADERBOARD_ID,
+        entitySync.merged.rating,
+        {
+          username: validation.cleaned,
+          avatarId: desiredAvatarId,
+          wins: entitySync.merged.wins,
+          losses: entitySync.merged.losses,
+          puzzlesSolved: entitySync.merged.puzzlesSolved,
+        },
+        cb
+      );
+    }).catch(() => {
+      // Non-fatal if leaderboard is not created yet
+    });
 
-    if (takenRow && takenRow.id !== localSaved.id) {
-      return {
-        ok: false,
-        synced: false,
-        duplicateUsername: true,
-        status: 'error',
-        profile: current.username ? { ...current, avatarId: desiredAvatarId } : localSaved,
-        error: `نام کاربری «${validation.cleaned}» قبلاً توسط بازیکن دیگری ثبت شده است. لطفاً نام دیگری انتخاب کنید.`,
-        suggestions: buildUsernameSuggestions(validation.cleaned),
-      };
-    }
-
-    const { data: existingSelf, error: selfError } = await supabase
-      .from('players')
-      .select('id, username, rating, wins, losses, puzzles_solved')
-      .eq('id', localSaved.id)
-      .maybeSingle();
-
-    if (selfError) {
-      throw selfError;
-    }
-
-    if (existingSelf) {
-      const syncedProfile: PlayerProfile = {
-        id: existingSelf.id,
-        username: localSaved.username || existingSelf.username,
-        avatarId: desiredAvatarId,
-        rating: existingSelf.rating,
-        wins: existingSelf.wins,
-        losses: existingSelf.losses,
-        puzzlesSolved: Math.max(localSaved.puzzlesSolved, existingSelf.puzzles_solved),
-        pendingSync: false,
-        lastSyncedAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      persistPlayerProfile(syncedProfile);
-      return {
-        ok: true,
-        synced: true,
-        status: 'synced',
-        profile: syncedProfile,
-        message: 'پروفایل شما با سرور همگام‌سازی شد.',
-      };
-    }
-
-    const payload: SupabasePlayerRow = {
-      id: localSaved.id,
-      username: validation.cleaned,
-      rating: 1000,
-      wins: 0,
-      losses: 0,
-      puzzles_solved: localSaved.puzzlesSolved,
-    };
-
-    const { data: savedRow, error: insertError } = await supabase
-      .from('players')
-      .insert(payload)
-      .select('id, username, rating, wins, losses, puzzles_solved')
-      .single();
-
-    if (insertError) {
-      if (isDuplicateUsernameError(insertError)) {
-        return {
-          ok: false,
-          synced: false,
-          duplicateUsername: true,
-          status: 'error',
-          profile: localSaved,
-          error: `نام کاربری «${validation.cleaned}» تکراری است و قبلاً استفاده شده. نام دیگری را امتحان کنید.`,
-          suggestions: buildUsernameSuggestions(validation.cleaned),
-        };
-      }
-      throw insertError;
+    // 6. Sync separate offline leaderboards (stages & single-player AI) when local records exist
+    if (options.records) {
+      await syncOfflineLeaderboards(
+        {
+          ...localSaved,
+          id: remoteProfileId,
+          username: validation.cleaned,
+          avatarId: desiredAvatarId,
+          rating: entitySync.merged.rating,
+          wins: entitySync.merged.wins,
+          losses: entitySync.merged.losses,
+          puzzlesSolved: entitySync.merged.puzzlesSolved,
+        },
+        options.records
+      );
     }
 
     const syncedProfile: PlayerProfile = {
-      id: savedRow.id,
-      username: savedRow.username,
+      id: remoteProfileId,
+      username: validation.cleaned,
       avatarId: desiredAvatarId,
-      rating: savedRow.rating,
-      wins: savedRow.wins,
-      losses: savedRow.losses,
-      puzzlesSolved: savedRow.puzzles_solved,
+      rating: entitySync.merged.rating,
+      wins: entitySync.merged.wins,
+      losses: entitySync.merged.losses,
+      puzzlesSolved: entitySync.merged.puzzlesSolved,
+      entityId: entitySync.entityId,
+      entityVersion: entitySync.entityVersion,
       pendingSync: false,
       lastSyncedAt: Date.now(),
       updatedAt: Date.now(),
@@ -489,34 +628,24 @@ export async function saveAndSyncPlayerProfile(
       synced: true,
       status: 'synced',
       profile: syncedProfile,
-      message: 'پروفایل و رکوردهای محلی شما با موفقیت با سرور همگام‌سازی شدند.',
+      message: 'پروفایل و رکوردهای محلی شما با موفقیت با brainCloud همگام‌سازی شدند.',
     };
   } catch (err) {
-    const maybeErr = err as { code?: string; message?: string } | null;
-    if (isDuplicateUsernameError(maybeErr)) {
-      return {
-        ok: false,
-        synced: false,
-        duplicateUsername: true,
-        status: 'error',
-        profile: localSaved,
-        error: `نام کاربری «${validation.cleaned}» قبلاً ثبت شده است. لطفاً نام دیگری انتخاب کنید.`,
-        suggestions: buildUsernameSuggestions(validation.cleaned),
-      };
-    }
-
     return {
       ok: true,
       synced: false,
       status: isNetworkOnline() ? 'error' : 'offline',
       profile: localSaved,
-      message:
-        'ارتباط با سرور برقرار نشد؛ پروفایل و رکوردهای شما به‌صورت آفلاین روی دستگاه ذخیره ماند.',
+      message: mapBrainCloudError(
+        err,
+        'ارتباط با سرور brainCloud برقرار نشد؛ پروفایل و رکوردها به‌صورت آفلاین ذخیره ماندند.'
+      ),
     };
   }
 }
 
 export function switchToNewGuestAccount(keepAvatarId = DEFAULT_AVATAR_ID): PlayerProfile {
+  void resetBrainCloudSession();
   const fresh: PlayerProfile = {
     id: generatePlayerId(),
     username: '',
@@ -525,6 +654,8 @@ export function switchToNewGuestAccount(keepAvatarId = DEFAULT_AVATAR_ID): Playe
     wins: 0,
     losses: 0,
     puzzlesSolved: 0,
+    entityId: null,
+    entityVersion: -1,
     pendingSync: false,
     lastSyncedAt: null,
     updatedAt: Date.now(),

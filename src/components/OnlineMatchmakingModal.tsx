@@ -17,6 +17,7 @@ import { AvatarBadge } from './AvatarBadge';
 
 export type OnlineLobbyPhase =
   | 'idle'
+  | 'select-role'
   | 'need-username'
   | 'searching'
   | 'waiting'
@@ -27,10 +28,12 @@ interface OnlineMatchmakingModalProps {
   isOpen: boolean;
   phase: OnlineLobbyPhase;
   profile: PlayerProfile;
+  selectedSide: PlayerSide;
   assignedSide: PlayerSide | null;
   errorMessage: string | null;
   suggestions?: string[];
-  onStartSearch: (usernameOverride?: string) => Promise<void>;
+  onSelectSide: (side: PlayerSide) => void;
+  onStartSearch: (usernameOverride?: string, sideOverride?: PlayerSide) => Promise<void>;
   onCancelSearch: () => Promise<void>;
   onClose: () => void;
 }
@@ -39,9 +42,11 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
   isOpen,
   phase,
   profile,
+  selectedSide,
   assignedSide,
   errorMessage,
   suggestions,
+  onSelectSide,
   onStartSearch,
   onCancelSearch,
   onClose,
@@ -80,8 +85,48 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
 
   const handleSubmitUsername = (e: React.FormEvent) => {
     e.preventDefault();
-    void onStartSearch(nickname);
+    void onStartSearch(nickname, selectedSide);
   };
+
+  const renderRolePicker = () => (
+    <div className="grid grid-cols-2 gap-2">
+      <button
+        type="button"
+        onClick={() => onSelectSide('lashkar')}
+        className={`p-3 rounded-2xl border-2 text-right transition-all cursor-pointer active:scale-[0.99] min-w-0 ${
+          selectedSide === 'lashkar'
+            ? 'border-amber-700 bg-amber-700/10 shadow-sm'
+            : 'border-stone-900/12 bg-white/80 hover:border-stone-900/25'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-amber-900 min-w-0">
+          <Shield className="w-4 h-4 shrink-0" />
+          <span className="truncate">لشکر (۲۵ مهره)</span>
+        </div>
+        <p className="mt-1 text-[11px] leading-4 text-stone-600">
+          حریف: دیو (تصادفی)
+        </p>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onSelectSide('div')}
+        className={`p-3 rounded-2xl border-2 text-right transition-all cursor-pointer active:scale-[0.99] min-w-0 ${
+          selectedSide === 'div'
+            ? 'border-red-800 bg-red-800/10 shadow-sm'
+            : 'border-stone-900/12 bg-white/80 hover:border-stone-900/25'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-red-900 min-w-0">
+          <Flame className="w-4 h-4 shrink-0" />
+          <span className="truncate">دیو (۳ مهره)</span>
+        </div>
+        <p className="mt-1 text-[11px] leading-4 text-stone-600">
+          حریف: لشکر (تصادفی)
+        </p>
+      </button>
+    </div>
+  );
 
   return (
     <div
@@ -111,7 +156,7 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
                   بازی آنلاین (حریف تصادفی)
                 </h2>
                 <p className="text-[11px] sm:text-xs text-amber-100/80 truncate">
-                  رقابت نوبتی روی تخته ۵×۵ با رتبه‌بندی Elo
+                  رقابت نوبتی روی تخته ۵×۵ · سرویس brainCloud
                 </p>
               </div>
             </div>
@@ -158,7 +203,7 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => void onStartSearch(nickname)}
+                  onClick={() => void onStartSearch(nickname, selectedSide)}
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-bold cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -175,11 +220,33 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
             </div>
           )}
 
+          {/* Role Selection State (when re-entering online play outside setup wizard) */}
+          {phase === 'select-role' && (
+            <div className="space-y-3">
+              <p className="text-xs sm:text-sm leading-6 text-stone-700">
+                نقش خود را برای بازی جدید انتخاب کنید تا در سرور ثبت شود و حریف به‌صورت تصادفی از نقش مقابل انتخاب گردد:
+              </p>
+
+              {renderRolePicker()}
+
+              <button
+                type="button"
+                onClick={() => void onStartSearch(undefined, selectedSide)}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#24160e] hover:bg-[#341f14] active:scale-[0.98] border border-amber-500/35 text-amber-100 font-bold text-sm transition-all cursor-pointer"
+              >
+                <Globe className="w-4 h-4 text-amber-300" />
+                <span>
+                  ثبت نقش «{selectedSide === 'lashkar' ? 'لشکر' : 'دیو'}» و جستجوی حریف
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Username Prompt Before Search */}
           {phase === 'need-username' && (
             <form onSubmit={handleSubmitUsername} className="space-y-3">
               <p className="text-xs sm:text-sm leading-6 text-stone-700">
-                برای ورود به اتاق حریف‌یابی تصادفی، یک نام نمایشی کوتاه انتخاب کنید تا حریف شما نامتان را ببیند:
+                برای ورود به اتاق حریف‌یابی تصادفی، یک نام نمایشی کوتاه انتخاب کنید و نقش خود را تأیید نمایید:
               </p>
 
               {errorMessage && (
@@ -211,12 +278,16 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
                 className="w-full min-h-[46px] px-3.5 py-2 rounded-xl bg-white border border-stone-900/18 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-700"
               />
 
+              {renderRolePicker()}
+
               <button
                 type="submit"
                 className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-800 hover:bg-teal-900 active:scale-[0.98] text-white font-bold text-sm transition-all cursor-pointer"
               >
                 <Globe className="w-4 h-4" />
-                <span>ثبت نام و جستجوی حریف</span>
+                <span>
+                  ثبت نام، نقش «{selectedSide === 'lashkar' ? 'لشکر' : 'دیو'}» و جستجو
+                </span>
               </button>
             </form>
           )}
@@ -230,12 +301,14 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
 
               <div className="space-y-1.5">
                 <h3 className="font-display-fa text-xl font-bold text-stone-900">
-                  در حال یافتن حریف آنلاین...
+                  در حال یافتن حریف...
                 </h3>
                 <p className="text-xs sm:text-sm text-stone-600 leading-5">
                   {phase === 'searching'
-                    ? 'در حال بررسی اتاق‌های آماده در سرور...'
-                    : 'اتاق نبرد ساخته شد؛ به محض ورود بازیکن دوم، بازی آغاز می‌شود.'}
+                    ? 'در حال ثبت نقش شما در سرور و بررسی صف حریف‌یابی...'
+                    : `نقش شما در سرور ثبت شد؛ به محض پیدا شدن یک حریف تصادفی با نقش «${
+                        (assignedSide ?? selectedSide) === 'lashkar' ? 'دیو' : 'لشکر'
+                      }»، مسابقه آغاز می‌شود.`}
                 </p>
               </div>
 
@@ -246,24 +319,20 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
                     {formatDuration(waitingSeconds)}
                   </strong>
                 </span>
-                {assignedSide && (
-                  <>
-                    <span className="text-stone-300" aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1 font-bold">
-                      {assignedSide === 'lashkar' ? (
-                        <>
-                          <Shield className="w-3.5 h-3.5 text-amber-700" />
-                          <span className="text-amber-900">نقش شما: لشکر</span>
-                        </>
-                      ) : (
-                        <>
-                          <Flame className="w-3.5 h-3.5 text-red-700" />
-                          <span className="text-red-900">نقش شما: دیو</span>
-                        </>
-                      )}
-                    </span>
-                  </>
-                )}
+                <span className="text-stone-300" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 font-bold">
+                  {(assignedSide ?? selectedSide) === 'lashkar' ? (
+                    <>
+                      <Shield className="w-3.5 h-3.5 text-amber-700" />
+                      <span className="text-amber-900">نقش شما: لشکر</span>
+                    </>
+                  ) : (
+                    <>
+                      <Flame className="w-3.5 h-3.5 text-red-700" />
+                      <span className="text-red-900">نقش شما: دیو</span>
+                    </>
+                  )}
+                </span>
               </div>
 
               <button
@@ -290,7 +359,7 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => void onStartSearch(nickname)}
+                  onClick={() => void onStartSearch(nickname, selectedSide)}
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-bold cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />

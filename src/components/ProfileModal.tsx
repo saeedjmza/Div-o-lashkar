@@ -33,7 +33,6 @@ interface ProfileModalProps {
   } | null;
   onClose: () => void;
   onSaveProfile: (username: string, avatarId: string) => Promise<void>;
-  onSyncRecords: (usernameDraft: string, avatarIdDraft: string) => Promise<void>;
   onSwitchAccount: () => void;
 }
 
@@ -52,7 +51,7 @@ const SYNC_STATUS_META: Record<
     Icon: RefreshCw,
   },
   idle: {
-    label: 'متصل · آماده همگام‌سازی',
+    label: 'در صف همگام‌سازی خودکار...',
     toneClass: 'text-teal-200',
     Icon: Cloud,
   },
@@ -81,7 +80,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   feedback,
   onClose,
   onSaveProfile,
-  onSyncRecords,
   onSwitchAccount,
 }) => {
   const [usernameInput, setUsernameInput] = useState(profile.username);
@@ -301,17 +299,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           </form>
 
-          {/* Sync & Switch Account Actions */}
-          <div className="pt-2 border-t border-stone-900/10 space-y-2">
-            <button
-              type="button"
-              disabled={isSyncing}
-              onClick={() => onSyncRecords(usernameInput, selectedAvatarId)}
-              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#24160e] hover:bg-[#341f14] active:scale-[0.98] disabled:opacity-60 text-amber-100 font-bold text-xs sm:text-sm transition-all cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>همگام‌سازی رکوردهای محلی با سرور</span>
-            </button>
+          {/* Automatic Sync Notice & Switch Account Action */}
+          <div className="pt-2 border-t border-stone-900/10 space-y-2.5">
+            <div className="rounded-xl bg-[#F5EFE4] border border-stone-900/10 px-3.5 py-2.5 flex items-center gap-2 text-xs text-stone-700">
+              {syncStatus === 'syncing' ? (
+                <RefreshCw className="w-4 h-4 text-teal-800 animate-spin shrink-0" />
+              ) : syncStatus === 'synced' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              ) : syncStatus === 'offline' || syncStatus === 'unconfigured' ? (
+                <CloudOff className="w-4 h-4 text-amber-800 shrink-0" />
+              ) : (
+                <Cloud className="w-4 h-4 text-teal-800 shrink-0" />
+              )}
+              <span className="leading-5">
+                {syncStatus === 'syncing'
+                  ? 'امتیازات و رکوردهای محلی شما به‌صورت خودکار در حال همگام‌سازی با سرور هستند...'
+                  : syncStatus === 'offline'
+                  ? 'در حال حاضر آفلاین هستید؛ به محض اتصال اینترنت، امتیازات محلی به‌صورت خودکار همگام‌سازی می‌شوند.'
+                  : 'همگام‌سازی امتیازات و رکوردهای محلی (مرحله‌ای، تک‌نفره و آنلاین) به‌صورت خودکار انجام می‌شود.'}
+              </span>
+            </div>
 
             {!confirmReset ? (
               <button
