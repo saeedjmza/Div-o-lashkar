@@ -92,31 +92,40 @@ jobs:
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
           if [ -f app/debug-signing.b64 ]; then
-            base64 -d app/debug-signing.b64 > /tmp/debug-raw.p12
             rm -f app/debug.keystore
-            keytool -importkeystore \
-              -srckeystore /tmp/debug-raw.p12 -srcstoretype PKCS12 -srcstorepass android \
-              -destkeystore app/debug.keystore -deststoretype PKCS12 -deststorepass android \
-              -noprompt
-            rm -f /tmp/debug-raw.p12
-            keytool -list -keystore app/debug.keystore -storepass android
+            base64 -d app/debug-signing.b64 > app/debug.keystore
+            keytool -list -v -keystore app/debug.keystore -storepass android -alias androiddebugkey
+          else
+            echo "ERROR: app/debug-signing.b64 not found!" >&2
+            exit 1
           fi
           VERSION_CODE=$((200 + ${GITHUB_RUN_NUMBER:-1}))
           VERSION_NAME="1.1.${GITHUB_RUN_NUMBER:-1}"
           echo "APP_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-          ./gradlew assembleDebug --no-daemon --stacktrace \
+          ./gradlew assembleRelease --no-daemon --stacktrace \
             -PAPP_VERSION_CODE="${VERSION_CODE}" \
             -PAPP_VERSION_NAME="${VERSION_NAME}"
-          APKSIGNER_BIN="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner | head -n 1)"
-          if [ -n "${APKSIGNER_BIN}" ]; then
-            "${APKSIGNER_BIN}" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${APK_PATH}" ]; then
+            echo "ERROR: ${APK_PATH} was not generated!" >&2
+            exit 1
           fi
+          BT_DIR="${ANDROID_HOME}/build-tools/35.0.0"
+          if [ ! -d "${BT_DIR}" ]; then
+            BT_DIR="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          echo "Using build-tools: ${BT_DIR}"
+          "${BT_DIR}/zipalign" -c 4 "${APK_PATH}"
+          "${BT_DIR}/apksigner" verify --verbose --print-certs --min-sdk-version 23 "${APK_PATH}"
+          "${BT_DIR}/aapt" dump badging "${APK_PATH}" > /tmp/apk-badging.txt
+          head -n 20 /tmp/apk-badging.txt
+          rm -f /tmp/apk-badging.txt
 
       - name: Prepare downloadable APK file
         run: |
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk "apk-output/div-o-lashkar-v${APP_VERSION_NAME}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "apk-output/div-o-lashkar-v${APP_VERSION_NAME}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
