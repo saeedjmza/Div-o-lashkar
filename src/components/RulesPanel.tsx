@@ -35,13 +35,16 @@ export const RulesPanel: React.FC = () => {
         </div>
 
         <div className="py-3.5">
-          <h3 className="font-bold text-stone-900 mb-1">۴. شرایط پیروزی</h3>
+          <h3 className="font-bold text-stone-900 mb-1">۴. شرایط پیروزی و مساوی</h3>
           <ul className="space-y-1.5 text-stone-700">
             <li>
               <strong className="text-amber-900">برد لشکر:</strong> هر ۳ دیو کاملاً محاصره شوند و هیچ حرکت یا پرش مجازی نداشته باشند.
             </li>
             <li>
               <strong className="text-red-900">برد دیو:</strong> تعداد کل مهره‌های لشکر به کمتر از ۱۰ مهره برسد و دیگر توان محاصره دیوها را نداشته باشند.
+            </li>
+            <li>
+              <strong className="text-teal-900">مساوی (تکرار حرکت در بازی دونفره):</strong> در بازی‌های دونفره (آفلاین و آنلاین)، اگر یک وضعیت صفحه و نوبت توسط دو بازیکن <strong className="font-semibold text-stone-900">۳ بار تکرار شود</strong>، بازی بلافاصله با نتیجه <strong className="font-semibold text-stone-900">مساوی</strong> پایان می‌یابد و امتیازها بین دو بازیکن تقسیم می‌شود.
             </li>
           </ul>
         </div>

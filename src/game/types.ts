@@ -28,7 +28,8 @@ export type WinReason =
   | 'div_trapped'
   | 'lashkar_depleted'
   | 'lashkar_blocked'
-  | 'opponent_forfeit';
+  | 'opponent_forfeit'
+  | 'threefold_repetition';
 
 export interface GameState {
   board: Board;
@@ -36,6 +37,7 @@ export interface GameState {
   moveCount: number;
   capturedCount: number;
   winner: PlayerSide | null;
+  isDraw?: boolean;
   winReason: WinReason | null;
   lastMove: Move | null;
 }
@@ -59,6 +61,7 @@ export interface CompetitiveBestRecord {
   moves: number;
   durationSeconds?: number;
   score?: number;
+  isDraw?: boolean;
   lashkarRemaining: number;
   capturedCount: number;
   createdAt: number;
@@ -73,3 +76,4 @@ export interface RecordsStore {
 export const BOARD_SIZE = 5;
 export const INITIAL_LASHKAR_COUNT = 25;
 export const LASHKAR_MIN_THRESHOLD = 10;
+export const THREEFOLD_REPETITION_LIMIT = 3;

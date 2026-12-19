@@ -649,6 +649,9 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 <p className="mt-0.5 text-xs sm:text-sm text-stone-600">
                   بازی همیشه با نوبت بازیکن «لشکر» آغاز می‌شود.
                 </p>
+                <p className="mt-1.5 rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1.5 text-[11px] sm:text-xs text-amber-950 leading-5">
+                  قانون بازی دونفره: سه بار تکرار وضعیت و حرکت دو بازیکن باعث پایان بازی با نتیجه مساوی و تقسیم امتیازها می‌شود.
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">

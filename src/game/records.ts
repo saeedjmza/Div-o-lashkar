@@ -266,6 +266,71 @@ export function saveCompetitiveWin(
   return { isTopRecord, rank, score, store: nextStore };
 }
 
+export function saveCompetitiveDraw(
+  current: RecordsStore,
+  entry: {
+    lashkarName: string;
+    divName: string;
+    moves: number;
+    durationSeconds: number;
+    lashkarRemaining: number;
+    capturedCount: number;
+  }
+): { splitScore: number; totalScore: number; store: RecordsStore } {
+  const safeDuration = Math.max(1, Math.round(entry.durationSeconds));
+  const totalScore = calculateCompetitiveScore({
+    moves: entry.moves,
+    durationSeconds: safeDuration,
+    lashkarRemaining: entry.lashkarRemaining,
+    mode: 'local',
+  });
+  const splitScore = Math.max(1, Math.round(totalScore / 2));
+  const now = Date.now();
+  const suffix = Math.random().toString(36).slice(2, 7);
+
+  const lashkarRecord: CompetitiveBestRecord = {
+    id: `${now}_draw_l_${suffix}`,
+    playerName: entry.lashkarName.trim() || 'بازیکن لشکر',
+    mode: 'local',
+    side: 'lashkar',
+    moves: entry.moves,
+    durationSeconds: safeDuration,
+    score: splitScore,
+    isDraw: true,
+    lashkarRemaining: entry.lashkarRemaining,
+    capturedCount: entry.capturedCount,
+    createdAt: now,
+  };
+
+  const divRecord: CompetitiveBestRecord = {
+    id: `${now}_draw_d_${suffix}`,
+    playerName: entry.divName.trim() || 'بازیکن دیو',
+    mode: 'local',
+    side: 'div',
+    moves: entry.moves,
+    durationSeconds: safeDuration,
+    score: splitScore,
+    isDraw: true,
+    lashkarRemaining: entry.lashkarRemaining,
+    capturedCount: entry.capturedCount,
+    createdAt: now,
+  };
+
+  const combined = sortCompetitiveRecords([
+    ...current.competitiveRecords,
+    lashkarRecord,
+    divRecord,
+  ]).slice(0, 50);
+
+  const nextStore: RecordsStore = {
+    ...current,
+    competitiveRecords: combined,
+  };
+
+  persistRecords(nextStore);
+  return { splitScore, totalScore, store: nextStore };
+}
+
 export function getStageSummaryStats(
   store: RecordsStore,
   stagesList: StageDefinition[] = []

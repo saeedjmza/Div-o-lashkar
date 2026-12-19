@@ -8,6 +8,7 @@ import {
   LASHKAR_MIN_THRESHOLD,
   Move,
   PlayerSide,
+  THREEFOLD_REPETITION_LIMIT,
 } from './types';
 import type { StageDefinition } from './stages';
 
@@ -357,6 +358,62 @@ export function serializeBoardState(board: Board, turn: PlayerSide): string {
     }
   }
   return `${key}:${turn}`;
+}
+
+export function buildPositionCounts(
+  states: Array<Pick<GameState, 'board' | 'turn'>>
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const s of states) {
+    const key = serializeBoardState(s.board, s.turn);
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * Updates position frequency map after a move.
+ * Since captures strictly decrease total Lashkar pieces, previous positions can never recur
+ * after a capture — resetting the map keeps payloads compact for online matches.
+ */
+export function advancePositionCounts(
+  prevCounts: Record<string, number> | undefined,
+  nextState: GameState,
+  wasCapture: boolean
+): Record<string, number> {
+  const key = serializeBoardState(nextState.board, nextState.turn);
+  if (wasCapture || !prevCounts) {
+    return { [key]: 1 };
+  }
+  return {
+    ...prevCounts,
+    [key]: (prevCounts[key] ?? 0) + 1,
+  };
+}
+
+export function getPositionRepetitionCount(
+  counts: Record<string, number> | undefined,
+  state: Pick<GameState, 'board' | 'turn'>
+): number {
+  if (!counts) return 0;
+  return counts[serializeBoardState(state.board, state.turn)] ?? 0;
+}
+
+export function applyThreefoldRepetitionCheck(
+  state: GameState,
+  counts: Record<string, number> | undefined
+): GameState {
+  if (state.winner || state.isDraw) return state;
+  const occurrences = getPositionRepetitionCount(counts, state);
+  if (occurrences >= THREEFOLD_REPETITION_LIMIT) {
+    return {
+      ...state,
+      winner: null,
+      isDraw: true,
+      winReason: 'threefold_repetition',
+    };
+  }
+  return state;
 }
 
 function getNearestEnemyDistanceScore(board: Board, move: Move, side: PlayerSide): number {

@@ -229,6 +229,10 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
 
               {renderRolePicker()}
 
+              <div className="rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-2 text-[11px] leading-5 text-amber-950">
+                قانون بازی دونفره: سه بار تکرار وضعیت و حرکت دو بازیکن باعث پایان بازی با نتیجه مساوی و تقسیم امتیازها می‌شود.
+              </div>
+
               <button
                 type="button"
                 onClick={() => void onStartSearch(undefined, selectedSide)}

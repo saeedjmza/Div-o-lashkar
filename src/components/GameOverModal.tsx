@@ -6,6 +6,7 @@ import {
   Home,
   Layers,
   RotateCcw,
+  Scale,
   Shield,
   Sparkles,
   Star,
@@ -23,6 +24,7 @@ export interface OnlineMatchSummary {
   myNewRating?: number;
   ratingDelta?: number;
   isWinner: boolean;
+  isDraw?: boolean;
   wasForfeit: boolean;
 }
 
@@ -67,7 +69,10 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onOpenLeaderboard,
   onBackToMenu,
 }) => {
-  const isOpen = Boolean(gameState.winner) || (mode === 'stages' && stageFailedByMoveLimit);
+  const isOpen =
+    Boolean(gameState.winner) ||
+    Boolean(gameState.isDraw) ||
+    (mode === 'stages' && stageFailedByMoveLimit);
   if (!isOpen) return null;
 
   const remaining = countRemainingLashkar(gameState.board);
@@ -241,7 +246,10 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         ? `-${toPersianNumber(Math.abs(delta))}`
         : toPersianNumber(0);
 
-    const onlineReason = onlineSummary.wasForfeit
+    const isDraw = Boolean(onlineSummary.isDraw || gameState.isDraw);
+    const onlineReason = isDraw
+      ? 'به دلیل ۳ بار تکرار وضعیت و حرکت دو بازیکن، مسابقه با نتیجه مساوی پایان یافت و امتیازها بین دو بازیکن تقسیم شد.'
+      : onlineSummary.wasForfeit
       ? onlineSummary.isWinner
         ? `حریف (${onlineSummary.opponentName}) بازی را ترک کرد و پیروزی به نام شما ثبت شد.`
         : 'شما بازی را ترک کردید و پیروزی برای حریف ثبت شد.'
@@ -262,12 +270,16 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         <div className="animate-panel-enter w-full max-w-md rounded-3xl bg-[#FAF6EE] border border-stone-900/15 shadow-2xl p-6 sm:p-7 text-center">
           <div
             className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-3 ${
-              onlineSummary.isWinner
+              isDraw
+                ? 'bg-teal-100 text-teal-800 border border-teal-300'
+                : onlineSummary.isWinner
                 ? 'bg-amber-100 text-amber-800 border border-amber-300'
                 : 'bg-red-100 text-red-800 border border-red-300'
             }`}
           >
-            {onlineSummary.isWinner ? (
+            {isDraw ? (
+              <Scale className="w-7 h-7" />
+            ) : onlineSummary.isWinner ? (
               <Trophy className="w-7 h-7" />
             ) : onlineSummary.mySide === 'lashkar' ? (
               <Shield className="w-7 h-7" />
@@ -282,7 +294,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
 
           <h2 id="game-over-title" className="mt-1 font-display-fa text-3xl font-bold text-stone-900">
-            {onlineSummary.isWinner ? 'پیروزی در نبرد آنلاین!' : 'پایان مسابقه آنلاین'}
+            {isDraw
+              ? 'مسابقه مساوی شد!'
+              : onlineSummary.isWinner
+              ? 'پیروزی در نبرد آنلاین!'
+              : 'پایان مسابقه آنلاین'}
           </h2>
 
           <p className="mt-2.5 text-sm leading-6 text-stone-700">{onlineReason}</p>
@@ -349,15 +365,17 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   }
 
   // Competitive Mode UI (AI or Local 2-Player)
+  const isDraw = Boolean(gameState.isDraw && !gameState.winner);
   const isLashkarWin = gameState.winner === 'lashkar';
   const winnerName = isLashkarWin ? lashkarName : divName;
 
-  const reasonText =
-    gameState.winReason === 'div_trapped'
-      ? 'هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی برای آن‌ها باقی نماند.'
-      : gameState.winReason === 'lashkar_depleted'
-      ? `تعداد مهره‌های باقی‌مانده لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره) و دیگر امکان محاصره دیوها وجود ندارد.`
-      : 'هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.';
+  const reasonText = isDraw
+    ? 'به دلیل ۳ بار تکرار وضعیت و حرکت دو بازیکن، بازی با نتیجه مساوی پایان یافت و امتیازها به‌طور مساوی بین دو بازیکن تقسیم شد.'
+    : gameState.winReason === 'div_trapped'
+    ? 'هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی برای آن‌ها باقی نماند.'
+    : gameState.winReason === 'lashkar_depleted'
+    ? `تعداد مهره‌های باقی‌مانده لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره) و دیگر امکان محاصره دیوها وجود ندارد.`
+    : 'هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.';
 
   return (
     <div
@@ -369,20 +387,30 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
       <div className="animate-panel-enter w-full max-w-md rounded-3xl bg-[#FAF6EE] border border-stone-900/15 shadow-2xl p-6 sm:p-7 text-center">
         <div
           className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-4 ${
-            isLashkarWin
+            isDraw
+              ? 'bg-teal-100 text-teal-800 border border-teal-300'
+              : isLashkarWin
               ? 'bg-amber-100 text-amber-800 border border-amber-300'
               : 'bg-red-100 text-red-800 border border-red-300'
           }`}
         >
-          {isLashkarWin ? <Shield className="w-7 h-7" /> : <Flame className="w-7 h-7" />}
+          {isDraw ? (
+            <Scale className="w-7 h-7" />
+          ) : isLashkarWin ? (
+            <Shield className="w-7 h-7" />
+          ) : (
+            <Flame className="w-7 h-7" />
+          )}
         </div>
 
         <h2 id="game-over-title" className="font-display-fa text-3xl font-bold text-stone-900">
-          {isLashkarWin ? 'پیروزی لشکر!' : 'پیروزی دیوها!'}
+          {isDraw ? 'بازی مساوی شد!' : isLashkarWin ? 'پیروزی لشکر!' : 'پیروزی دیوها!'}
         </h2>
-        <p className="mt-1 text-sm font-bold text-teal-900">برنده: {winnerName}</p>
+        <p className="mt-1 text-sm font-bold text-teal-900">
+          {isDraw ? `${lashkarName} و ${divName} (تقسیم امتیاز)` : `برنده: ${winnerName}`}
+        </p>
 
-        {isNewRecord && (
+        {isNewRecord && !isDraw && (
           <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold">
             <Trophy className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -416,7 +444,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-stone-500">امتیاز</div>
+            <div className="text-stone-500">{isDraw ? 'سهم هر نفر' : 'امتیاز'}</div>
             <div className="mt-1 text-base sm:text-lg font-bold text-amber-800 tabular-nums">
               {recordScore ? formatScore(recordScore) : '—'}
             </div>

@@ -41,7 +41,9 @@ import {
   getCurrentAppVersion,
 } from './services/appUpdater';
 import {
+  advancePositionCounts,
   applyMove,
+  applyThreefoldRepetitionCheck,
   chooseAIMove,
   chooseStageDivMove,
   countRemainingLashkar,
@@ -49,10 +51,18 @@ import {
   createStageGameState,
   getAllLegalMoves,
   getLegalMovesForCell,
+  getPositionRepetitionCount,
   sameCoord,
+  serializeBoardState,
   toPersianNumber,
 } from './game/engine';
-import { formatDuration, loadRecords, saveCompetitiveWin, saveStageWin } from './game/records';
+import {
+  formatDuration,
+  loadRecords,
+  saveCompetitiveDraw,
+  saveCompetitiveWin,
+  saveStageWin,
+} from './game/records';
 import { playCaptureSound, playMoveSound, playWinSound } from './game/sound';
 import { getStageById, StageDefinition } from './game/stages';
 import {
@@ -166,6 +176,8 @@ export default function App() {
 
   const [gameState, setGameState] = useState<GameState>(() => createInitialGameState());
   const [history, setHistory] = useState<GameState[]>([]);
+  const [positionCounts, setPositionCounts] = useState<Record<string, number>>({});
+  const [showTwoPlayerDrawNotice, setShowTwoPlayerDrawNotice] = useState<boolean>(false);
   const [selected, setSelected] = useState<Coord | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(initialPrefs.soundEnabled ?? true);
   const [isAIThinking, setIsAIThinking] = useState<boolean>(false);
@@ -380,9 +392,11 @@ export default function App() {
   const aiSide: PlayerSide =
     mode === 'stages' ? 'div' : humanSide === 'lashkar' ? 'div' : 'lashkar';
 
+  const isGameEnded = Boolean(gameState.winner || gameState.isDraw);
+
   const isAITurn =
     screen === 'playing' &&
-    !gameState.winner &&
+    !isGameEnded &&
     !stageFailedByMoveLimit &&
     ((mode === 'ai' && gameState.turn === aiSide) ||
       (mode === 'stages' && gameState.turn === 'div'));
@@ -400,11 +414,18 @@ export default function App() {
     screen === 'playing' &&
     Boolean(onlineMatch) &&
     onlineMatch?.status === 'playing' &&
-    !gameState.winner &&
+    !isGameEnded &&
     myOnlineSide === gameState.turn;
 
   const isBoardLockedForOnline =
     mode === 'online' && (!isMyOnlineTurn || isSubmittingOnlineMove);
+
+  const currentRepetitionCount = useMemo(() => {
+    if ((mode !== 'local' && mode !== 'online') || isGameEnded) return 0;
+    const activeCounts =
+      mode === 'online' ? onlineMatch?.board_state?.positionCounts ?? positionCounts : positionCounts;
+    return getPositionRepetitionCount(activeCounts, gameState);
+  }, [mode, isGameEnded, onlineMatch?.board_state?.positionCounts, positionCounts, gameState]);
 
   const lashkarName = useMemo(() => {
     if (mode === 'online') {
@@ -471,7 +492,7 @@ export default function App() {
   const legalMovesFromSelected = useMemo<Move[]>(() => {
     if (
       !selected ||
-      gameState.winner ||
+      isGameEnded ||
       stageFailedByMoveLimit ||
       isAITurn ||
       isBoardLockedForOnline
@@ -483,7 +504,7 @@ export default function App() {
     selected,
     gameState.board,
     gameState.turn,
-    gameState.winner,
+    isGameEnded,
     stageFailedByMoveLimit,
     isAITurn,
     isBoardLockedForOnline,
@@ -520,7 +541,7 @@ export default function App() {
 
   const isMatchActive =
     screen === 'playing' &&
-    !gameState.winner &&
+    !isGameEnded &&
     !stageFailedByMoveLimit &&
     !pendingConfirmAction &&
     !activeInfoDialog &&
@@ -541,7 +562,19 @@ export default function App() {
   const executeMove = useCallback(
     (move: Move) => {
       setHistory((prev) => [...prev, gameState]);
-      const nextState = applyMove(gameState, move);
+      const rawNextState = applyMove(gameState, move);
+      let nextState = rawNextState;
+
+      if (mode === 'local') {
+        const nextCounts = advancePositionCounts(
+          positionCounts,
+          rawNextState,
+          Boolean(move.capturedAt)
+        );
+        setPositionCounts(nextCounts);
+        nextState = applyThreefoldRepetitionCheck(rawNextState, nextCounts);
+      }
+
       setGameState(nextState);
       setSelected(null);
 
@@ -565,6 +598,27 @@ export default function App() {
         setProfile(nextProfile);
         void silentBackgroundSync(nextProfile, result.store);
 
+        playWinSound(soundEnabled);
+        return;
+      }
+
+      if (mode === 'local' && nextState.isDraw) {
+        const remaining = countRemainingLashkar(nextState.board);
+        const duration = Math.max(1, elapsedSeconds);
+        const drawResult = saveCompetitiveDraw(records, {
+          lashkarName,
+          divName,
+          moves: nextState.moveCount,
+          durationSeconds: duration,
+          lashkarRemaining: remaining,
+          capturedCount: nextState.capturedCount,
+        });
+        setRecords(drawResult.store);
+        setLastWinMeta({
+          isNewRecord: false,
+          stars: null,
+          score: drawResult.splitScore,
+        });
         playWinSound(soundEnabled);
         return;
       }
@@ -618,7 +672,21 @@ export default function App() {
         playMoveSound(soundEnabled);
       }
     },
-    [gameState, mode, activeStage, elapsedSeconds, records, player1Name, humanSide, lashkarName, divName, difficulty, soundEnabled, silentBackgroundSync]
+    [
+      gameState,
+      positionCounts,
+      mode,
+      activeStage,
+      elapsedSeconds,
+      records,
+      player1Name,
+      humanSide,
+      lashkarName,
+      divName,
+      difficulty,
+      soundEnabled,
+      silentBackgroundSync,
+    ]
   );
 
   // Trigger AI turn (competitive AI or defending Stage Div AI)
@@ -652,6 +720,34 @@ export default function App() {
 
     const deltaObj = finishedMatch.rating_delta;
     const pid = getBrainCloudProfileId() ?? profileRef.current.id;
+
+    if (deltaObj?.is_draw) {
+      const base = profileRef.current;
+      const amDiv = finishedMatch.player_div === pid;
+      const nextRating = amDiv
+        ? deltaObj.div_rating ?? base.rating + (deltaObj.div_delta ?? 0)
+        : deltaObj.lashkar_rating ?? base.rating + (deltaObj.lashkar_delta ?? 0);
+      const merged: PlayerProfile = {
+        ...base,
+        rating: nextRating,
+        pendingSync: false,
+        lastSyncedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      persistPlayerProfile(merged);
+      setProfile(merged);
+
+      void syncProfileEntityStats(merged).catch(() => {});
+      void submitScore(merged.rating, {
+        username: merged.username,
+        avatarId: merged.avatarId,
+        wins: merged.wins,
+        losses: merged.losses,
+        puzzlesSolved: merged.puzzlesSolved,
+      });
+      return;
+    }
+
     const isWinner = deltaObj?.winner_id === pid || finishedMatch.winner_id === pid;
     const isLoser =
       deltaObj?.loser_id === pid ||
@@ -752,17 +848,24 @@ export default function App() {
 
         // Transition from waiting queue directly into AsyncMatch gameplay
         if (prev?.status === 'waiting' && updated.status === 'playing') {
+          const nextGs = matchRecordToGameState(updated);
           setMode('online');
           setActiveStage(null);
           setShowStageHint(false);
           setLastWinMeta({ isNewRecord: false, stars: null, score: null });
           setElapsedSeconds(0);
           setHistory([]);
+          setPositionCounts(
+            updated.board_state?.positionCounts ?? {
+              [serializeBoardState(nextGs.board, nextGs.turn)]: 1,
+            }
+          );
+          setShowTwoPlayerDrawNotice(true);
           setSelected(null);
           setIsAIThinking(false);
           setIsDropdownOpen(false);
           setOnlineMoveError(null);
-          setGameState(matchRecordToGameState(updated));
+          setGameState(nextGs);
           setOnlineLobbyOpen(false);
           setOnlineLobbyPhase('idle');
           setScreen('playing');
@@ -779,7 +882,11 @@ export default function App() {
             updated.winner_id !== prev.winner_id;
 
           if (isNewRemoteProgress) {
-            setGameState(matchRecordToGameState(updated));
+            const nextGs = matchRecordToGameState(updated);
+            setGameState(nextGs);
+            if (updated.board_state?.positionCounts) {
+              setPositionCounts(updated.board_state.positionCounts);
+            }
             setSelected(null);
             setOnlineMoveError(null);
 
@@ -903,16 +1010,23 @@ export default function App() {
       setOnlineConnectionState('connected');
 
       if (match.status === 'playing') {
+        const nextGs = matchRecordToGameState(match);
         setMode('online');
         setActiveStage(null);
         setShowStageHint(false);
         setLastWinMeta({ isNewRecord: false, stars: null, score: null });
         setElapsedSeconds(0);
         setHistory([]);
+        setPositionCounts(
+          match.board_state?.positionCounts ?? {
+            [serializeBoardState(nextGs.board, nextGs.turn)]: 1,
+          }
+        );
+        setShowTwoPlayerDrawNotice(true);
         setSelected(null);
         setIsAIThinking(false);
         setIsDropdownOpen(false);
-        setGameState(matchRecordToGameState(match));
+        setGameState(nextGs);
         setOnlineLobbyOpen(false);
         setOnlineLobbyPhase('idle');
         setScreen('playing');
@@ -974,6 +1088,7 @@ export default function App() {
   }, []);
 
   const handleStartMatch = useCallback(() => {
+    const initial = createInitialGameState();
     setOnlineMatch(null);
     setOnlineOpponent(null);
     setOnlineMoveError(null);
@@ -981,13 +1096,17 @@ export default function App() {
     setShowStageHint(false);
     setLastWinMeta({ isNewRecord: false, stars: null, score: null });
     setElapsedSeconds(0);
-    setGameState(createInitialGameState());
+    setGameState(initial);
     setHistory([]);
+    setPositionCounts(
+      mode === 'local' ? { [serializeBoardState(initial.board, initial.turn)]: 1 } : {}
+    );
+    setShowTwoPlayerDrawNotice(mode === 'local');
     setSelected(null);
     setIsAIThinking(false);
     setIsDropdownOpen(false);
     setScreen('playing');
-  }, []);
+  }, [mode]);
 
   const handleStartStage = useCallback((stage: StageDefinition) => {
     setOnlineMatch(null);
@@ -1000,6 +1119,8 @@ export default function App() {
     setElapsedSeconds(0);
     setGameState(createStageGameState(stage));
     setHistory([]);
+    setPositionCounts({});
+    setShowTwoPlayerDrawNotice(false);
     setSelected(null);
     setIsAIThinking(false);
     setIsDropdownOpen(false);
@@ -1012,8 +1133,15 @@ export default function App() {
     setElapsedSeconds(0);
     if (mode === 'stages' && activeStage) {
       setGameState(createStageGameState(activeStage));
+      setPositionCounts({});
+      setShowTwoPlayerDrawNotice(false);
     } else {
-      setGameState(createInitialGameState());
+      const initial = createInitialGameState();
+      setGameState(initial);
+      setPositionCounts(
+        mode === 'local' ? { [serializeBoardState(initial.board, initial.turn)]: 1 } : {}
+      );
+      setShowTwoPlayerDrawNotice(mode === 'local');
     }
     setHistory([]);
     setSelected(null);
@@ -1066,7 +1194,7 @@ export default function App() {
     (action: 'restart' | 'home' | 'menu' | 'stages') => {
       setIsDropdownOpen(false);
       // If match already concluded, execute immediately; otherwise show warning confirmation
-      if (gameState.winner || stageFailedByMoveLimit) {
+      if (isGameEnded || stageFailedByMoveLimit) {
         if (action === 'restart') handleRestart();
         else if (action === 'home') handleBackToHome();
         else if (action === 'stages') handleOpenStageList();
@@ -1076,7 +1204,7 @@ export default function App() {
       setPendingConfirmAction(action);
     },
     [
-      gameState.winner,
+      isGameEnded,
       stageFailedByMoveLimit,
       handleRestart,
       handleBackToHome,
@@ -1136,26 +1264,46 @@ export default function App() {
     }
 
     const prev = history[history.length - 1];
+    if (mode === 'local') {
+      const nextHistory = history.slice(0, -1);
+      const rebuilt: Record<string, number> = {};
+      for (const s of [...nextHistory, prev]) {
+        const key = serializeBoardState(s.board, s.turn);
+        if (s.lastMove?.capturedAt) {
+          for (const k of Object.keys(rebuilt)) delete rebuilt[k];
+        }
+        rebuilt[key] = (rebuilt[key] ?? 0) + 1;
+      }
+      setPositionCounts(rebuilt);
+    }
     setGameState(prev);
     setHistory(history.slice(0, -1));
     setSelected(null);
   };
 
   const handleSelectCell = (coord: Coord) => {
-    if (gameState.winner || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline) return;
+    if (isGameEnded || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline) return;
 
     if (selected) {
       const targetMove = legalMovesFromSelected.find((m) => sameCoord(m.to, coord));
       if (targetMove) {
         if (mode === 'online' && onlineMatch) {
           const prevState = gameState;
-          const nextState = applyMove(prevState, targetMove);
+          const prevCounts = onlineMatch.board_state?.positionCounts ?? positionCounts;
+          const rawNextState = applyMove(prevState, targetMove);
+          const nextCounts = advancePositionCounts(
+            prevCounts,
+            rawNextState,
+            Boolean(targetMove.capturedAt)
+          );
+          const nextState = applyThreefoldRepetitionCheck(rawNextState, nextCounts);
           setGameState(nextState);
+          setPositionCounts(nextCounts);
           setSelected(null);
           setOnlineMoveError(null);
           setIsSubmittingOnlineMove(true);
 
-          if (nextState.winner) {
+          if (nextState.winner || nextState.isDraw) {
             playWinSound(soundEnabled);
           } else if (targetMove.capturedAt) {
             playCaptureSound(soundEnabled);
@@ -1167,10 +1315,12 @@ export default function App() {
             match: onlineMatch,
             player: profileRef.current,
             nextState,
+            nextPositionCounts: nextCounts,
           }).then((res) => {
             setIsSubmittingOnlineMove(false);
             if (!res.ok || !res.data) {
               setGameState(prevState);
+              setPositionCounts(prevCounts);
               setOnlineMoveError(
                 res.error ?? 'ارسال حرکت انجام نشد؛ لطفاً دوباره تلاش کنید.'
               );
@@ -1178,6 +1328,9 @@ export default function App() {
             }
             setOnlineMatch(res.data);
             setGameState(matchRecordToGameState(res.data));
+            if (res.data.board_state?.positionCounts) {
+              setPositionCounts(res.data.board_state.positionCounts);
+            }
             if (res.data.status === 'finished') {
               void syncOnlineOutcomeToProfile(res.data);
             }
@@ -1223,6 +1376,9 @@ export default function App() {
     if (stageFailedByMoveLimit) {
       return 'حرکات مجاز این مرحله تمام شد؛ دوباره تلاش کنید.';
     }
+    if (gameState.isDraw) {
+      return 'بازی با ۳ بار تکرار حرکت مساوی شد و امتیازها تقسیم گردید.';
+    }
     if (gameState.winner) {
       return gameState.winner === 'lashkar'
         ? `بازی به پایان رسید — ${lashkarName} دیوها را محاصره کرد.`
@@ -1264,6 +1420,7 @@ export default function App() {
     return `نوبت ${divName}: یکی از دیوها را انتخاب کنید (${toPersianNumber(totalAvailable)} حرکت مجاز).`;
   }, [
     stageFailedByMoveLimit,
+    gameState.isDraw,
     gameState.winner,
     gameState.turn,
     gameState.board,
@@ -1470,17 +1627,22 @@ export default function App() {
   );
 
   const onlineSummary = useMemo<OnlineMatchSummary | null>(() => {
-    if (mode !== 'online' || !onlineMatch || !myOnlineSide || !gameState.winner) {
+    if (mode !== 'online' || !onlineMatch || !myOnlineSide || (!gameState.winner && !gameState.isDraw)) {
       return null;
     }
-    const isWinner = gameState.winner === myOnlineSide;
+    const isDraw = Boolean(gameState.isDraw && !gameState.winner);
+    const isWinner = !isDraw && gameState.winner === myOnlineSide;
     const deltaObj = onlineMatch.rating_delta;
     let ratingDelta: number | undefined;
     let myNewRating: number | undefined = profile.rating;
 
     const myBcId = getBrainCloudProfileId() ?? profile.id;
     if (deltaObj) {
-      if (deltaObj.winner_id === myBcId) {
+      if (deltaObj.is_draw) {
+        const amDiv = myOnlineSide === 'div';
+        ratingDelta = amDiv ? deltaObj.div_delta : deltaObj.lashkar_delta;
+        myNewRating = (amDiv ? deltaObj.div_rating : deltaObj.lashkar_rating) ?? profile.rating;
+      } else if (deltaObj.winner_id === myBcId) {
         ratingDelta = deltaObj.winner_delta;
         myNewRating = deltaObj.winner_rating ?? profile.rating;
       } else if (deltaObj.loser_id === myBcId) {
@@ -1501,9 +1663,10 @@ export default function App() {
       myNewRating,
       ratingDelta,
       isWinner,
+      isDraw,
       wasForfeit: gameState.winReason === 'opponent_forfeit',
     };
-  }, [mode, onlineMatch, myOnlineSide, gameState.winner, gameState.winReason, profile.id, profile.rating, onlineOpponent]);
+  }, [mode, onlineMatch, myOnlineSide, gameState.winner, gameState.isDraw, gameState.winReason, profile.id, profile.rating, onlineOpponent]);
 
   const confirmDialogConfig = useMemo(() => {
     if (!pendingConfirmAction) return null;
@@ -1855,14 +2018,14 @@ export default function App() {
               <div className="flex items-center gap-1.5 font-bold min-w-0">
                 <span
                   className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold shrink-0 ${
-                    gameState.winner
+                    isGameEnded
                       ? 'bg-stone-200 text-stone-800'
                       : isMyOnlineTurn
                       ? 'bg-teal-800 text-white'
                       : 'bg-stone-200 text-stone-700'
                   }`}
                 >
-                  {gameState.winner ? 'پایان' : isMyOnlineTurn ? 'نوبت شما' : 'نوبت حریف'}
+                  {gameState.isDraw ? 'مساوی' : gameState.winner ? 'پایان' : isMyOnlineTurn ? 'نوبت شما' : 'نوبت حریف'}
                 </span>
                 <span className="inline-flex items-center gap-1 text-stone-800 truncate">
                   {myOnlineSide === 'lashkar' ? (
@@ -1915,7 +2078,9 @@ export default function App() {
           ) : (
             <>
               <div className="flex items-center gap-1.5 font-bold min-w-0">
-                {gameState.winner ? (
+                {gameState.isDraw ? (
+                  <span>مساوی</span>
+                ) : gameState.winner ? (
                   <span>پایان بازی</span>
                 ) : gameState.turn === 'lashkar' ? (
                   <>
@@ -1982,7 +2147,9 @@ export default function App() {
                   وضعیت نوبت
                 </div>
                 <div className="mt-0.5 font-extrabold text-sm truncate">
-                  {gameState.winner
+                  {gameState.isDraw
+                    ? 'مسابقه مساوی شد'
+                    : gameState.winner
                     ? 'مسابقه پایان یافت'
                     : isMyOnlineTurn
                     ? 'نوبت شماست'
@@ -2115,7 +2282,9 @@ export default function App() {
               <div className="rounded-xl bg-[#FAF6EE]/95 border border-stone-900/12 px-3.5 py-2.5 min-w-0">
                 <div className="text-[11px] text-stone-500">نوبت فعلی</div>
                 <div className="mt-0.5 flex items-center gap-1.5 font-bold text-sm text-stone-900 min-w-0">
-                  {gameState.winner ? (
+                  {gameState.isDraw ? (
+                    <span>مساوی</span>
+                  ) : gameState.winner ? (
                     <span>پایان بازی</span>
                   ) : gameState.turn === 'lashkar' ? (
                     <>
@@ -2192,7 +2361,7 @@ export default function App() {
               legalMovesFromSelected={legalMovesFromSelected}
               lastMove={gameState.lastMove}
               disabled={
-                Boolean(gameState.winner) ||
+                isGameEnded ||
                 stageFailedByMoveLimit ||
                 isAITurn ||
                 isBoardLockedForOnline
@@ -2200,6 +2369,25 @@ export default function App() {
               isStageMode={mode === 'stages'}
               onSelectCell={handleSelectCell}
             />
+
+            {/* Start-of-2P-Game Threefold Repetition Rule Notice */}
+            {(mode === 'local' || mode === 'online') &&
+              !isGameEnded &&
+              showTwoPlayerDrawNotice && (
+                <div className="mt-1.5 w-full max-w-[520px] rounded-xl bg-amber-50/95 border border-amber-300/80 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-amber-950 leading-5">
+                  <span>
+                    قانون بازی دونفره: ۳ بار تکرار وضعیت و حرکت دو بازیکن باعث پایان بازی با نتیجه مساوی و تقسیم امتیازها می‌شود.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowTwoPlayerDrawNotice(false)}
+                    aria-label="بستن اعلان"
+                    className="p-1 rounded-lg text-amber-800 hover:bg-amber-200/60 shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
             {/* Compact Live Turn Prompt & Hint Overlay */}
             <div className="mt-1 w-full max-w-[520px] space-y-0.5 text-center px-1 min-w-0">
@@ -2210,6 +2398,11 @@ export default function App() {
               >
                 {helperMessage}
               </p>
+              {(mode === 'local' || mode === 'online') && currentRepetitionCount === 2 && !isGameEnded && (
+                <p className="rounded-lg bg-amber-100/90 border border-amber-400/70 px-2.5 py-1 text-[10px] sm:text-[11px] font-bold text-amber-950 leading-4">
+                  هشدار تکرار حرکت (۲ از ۳): یک بار تکرار دیگر این وضعیت بازی را مساوی می‌کند و امتیازها تقسیم می‌شود.
+                </p>
+              )}
               {mode === 'stages' && activeStage && showStageHint ? (
                 <div className="rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1 text-[11px] sm:text-xs text-amber-950 leading-4 sm:leading-5">
                   {activeStage.hint}
@@ -2229,13 +2422,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    gameState.winner ? handleOpenOnlinePlay() : requestGuardedAction('menu')
+                    isGameEnded ? handleOpenOnlinePlay() : requestGuardedAction('menu')
                   }
                   className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0"
                 >
                   <Globe className="w-3.5 h-3.5 text-teal-800 shrink-0" />
                   <span className="truncate">
-                    {gameState.winner ? 'جستجوی حریف جدید' : 'انصراف و خروج'}
+                    {isGameEnded ? 'جستجوی حریف جدید' : 'انصراف و خروج'}
                   </span>
                 </button>
 

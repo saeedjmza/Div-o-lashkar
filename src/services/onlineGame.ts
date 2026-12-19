@@ -1,4 +1,9 @@
-import { countRemainingLashkar, createInitialBoard } from '../game/engine';
+import {
+  advancePositionCounts,
+  countRemainingLashkar,
+  createInitialBoard,
+  serializeBoardState,
+} from '../game/engine';
 import {
   Board,
   GameState,
@@ -37,6 +42,8 @@ export interface OnlineBoardStatePayload {
   capturedCount: number;
   lastMove: Move | null;
   winReason: WinReason | null;
+  isDraw?: boolean;
+  positionCounts?: Record<string, number>;
 }
 
 export interface OnlineRatingDelta {
@@ -46,6 +53,11 @@ export interface OnlineRatingDelta {
   loser_delta?: number;
   winner_rating?: number;
   loser_rating?: number;
+  is_draw?: boolean;
+  div_delta?: number;
+  lashkar_delta?: number;
+  div_rating?: number;
+  lashkar_rating?: number;
 }
 
 export interface OnlinePlayerSummary {
@@ -102,6 +114,7 @@ interface BrainCloudMatchStateBlob {
   move_count: number;
   status: OnlineMatchStatus;
   winner_id: string | null;
+  is_draw?: boolean;
   rating_applied: boolean;
   rating_delta?: OnlineRatingDelta | null;
   created_at?: number;
@@ -179,19 +192,26 @@ function createSearchSessionId(): string {
 }
 
 export function buildInitialOnlineBoardPayload(): OnlineBoardStatePayload {
+  const initialBoard = createInitialBoard();
+  const initialKey = serializeBoardState(initialBoard, 'lashkar');
   return {
-    board: createInitialBoard(),
+    board: initialBoard,
     lashkarCount: INITIAL_LASHKAR_COUNT,
     capturedCount: 0,
     lastMove: null,
     winReason: null,
+    isDraw: false,
+    positionCounts: { [initialKey]: 1 },
   };
 }
 
 export function matchRecordToGameState(match: OnlineMatchRecord): GameState {
   const payload = match.board_state ?? buildInitialOnlineBoardPayload();
+  const isDraw = Boolean(
+    payload.isDraw || payload.winReason === 'threefold_repetition'
+  );
   let winner: PlayerSide | null = null;
-  if (match.winner_id) {
+  if (!isDraw && match.winner_id) {
     if (match.winner_id === match.player_div) winner = 'div';
     else if (match.winner_id === match.player_lashkar) winner = 'lashkar';
   }
@@ -202,7 +222,8 @@ export function matchRecordToGameState(match: OnlineMatchRecord): GameState {
     moveCount: match.move_count,
     capturedCount: payload.capturedCount ?? 0,
     winner,
-    winReason: payload.winReason ?? null,
+    isDraw,
+    winReason: payload.winReason ?? (isDraw ? 'threefold_repetition' : null),
     lastMove: payload.lastMove ?? null,
   };
 }
@@ -226,6 +247,22 @@ function computeEloOutcome(winnerRating: number, loserRating: number) {
   };
 }
 
+function computeEloDrawOutcome(divRating: number, lashkarRating: number) {
+  const expectedDiv = 1 / (1 + Math.pow(10, (lashkarRating - divRating) / 400));
+  const expectedLashkar = 1 - expectedDiv;
+  const divRawDelta = Math.round(32 * (0.5 - expectedDiv));
+  const lashkarRawDelta = Math.round(32 * (0.5 - expectedLashkar));
+  const newDivRating = Math.max(100, divRating + divRawDelta);
+  const newLashkarRating = Math.max(100, lashkarRating + lashkarRawDelta);
+  return {
+    is_draw: true,
+    div_delta: newDivRating - divRating,
+    lashkar_delta: newLashkarRating - lashkarRating,
+    div_rating: newDivRating,
+    lashkar_rating: newLashkarRating,
+  };
+}
+
 function parseRawAsyncMatch(raw: BrainCloudAsyncMatchRaw): OnlineMatchRecord | null {
   const matchId = raw?.matchId;
   const ownerId = raw?.ownerId;
@@ -238,12 +275,20 @@ function parseRawAsyncMatch(raw: BrainCloudAsyncMatchRaw): OnlineMatchRecord | n
     typeof raw.status === 'string' ? raw.status : raw.status?.status;
   const statusStr = String(rawStatusField ?? ms.status ?? sm.status ?? 'PENDING').toUpperCase();
 
+  const isDrawResult = Boolean(
+    ms.is_draw ||
+      sm.is_draw ||
+      boardPayload.isDraw ||
+      boardPayload.winReason === 'threefold_repetition'
+  );
+
   const isCompleted =
     statusStr === 'COMPLETE' ||
     statusStr === 'ABANDONED' ||
     statusStr === 'EXPIRED' ||
     ms.status === 'finished' ||
     sm.status === 'finished' ||
+    isDrawResult ||
     Boolean(ms.winner_id || sm.winner_id);
 
   const playerDiv =
@@ -257,8 +302,8 @@ function parseRawAsyncMatch(raw: BrainCloudAsyncMatchRaw): OnlineMatchRecord | n
       ? String(ms.player_lashkar ?? sm.player_lashkar).trim()
       : null;
 
-  let winnerId = ms.winner_id ?? sm.winner_id ?? null;
-  if (statusStr === 'ABANDONED' && !winnerId && sm.forfeitBy) {
+  let winnerId = isDrawResult ? null : ms.winner_id ?? sm.winner_id ?? null;
+  if (statusStr === 'ABANDONED' && !winnerId && !isDrawResult && sm.forfeitBy) {
     winnerId = sm.forfeitBy === playerDiv ? playerLashkar : playerDiv;
   }
 
@@ -283,7 +328,16 @@ function parseRawAsyncMatch(raw: BrainCloudAsyncMatchRaw): OnlineMatchRecord | n
     lastMove: boardPayload.lastMove ?? null,
     winReason:
       boardPayload.winReason ??
-      (statusStr === 'ABANDONED' ? 'opponent_forfeit' : null),
+      (isDrawResult
+        ? 'threefold_repetition'
+        : statusStr === 'ABANDONED'
+        ? 'opponent_forfeit'
+        : null),
+    isDraw: isDrawResult,
+    positionCounts:
+      boardPayload.positionCounts && typeof boardPayload.positionCounts === 'object'
+        ? boardPayload.positionCounts
+        : undefined,
   };
 
   return {
@@ -1447,6 +1501,7 @@ export async function submitMove(params: {
   match: OnlineMatchRecord;
   player: PlayerProfile;
   nextState: GameState;
+  nextPositionCounts?: Record<string, number>;
 }): Promise<MatchActionResult<OnlineMatchRecord>> {
   if (!isBrainCloudConfigured() || !isNetworkOnline()) {
     return {
@@ -1456,23 +1511,38 @@ export async function submitMove(params: {
     };
   }
 
-  const { match, player, nextState } = params;
+  const { match, player, nextState, nextPositionCounts } = params;
   const myProfileId = getBrainCloudProfileId() ?? player.id;
+
+  const resolvedPositionCounts =
+    nextPositionCounts ??
+    advancePositionCounts(
+      match.board_state?.positionCounts,
+      nextState,
+      Boolean(nextState.lastMove?.capturedAt)
+    );
+
+  const isDraw = Boolean(nextState.isDraw && !nextState.winner);
 
   const payload: OnlineBoardStatePayload = {
     board: nextState.board,
     lashkarCount: countRemainingLashkar(nextState.board),
     capturedCount: nextState.capturedCount,
     lastMove: nextState.lastMove,
-    winReason: nextState.winReason,
+    winReason: nextState.winReason ?? (isDraw ? 'threefold_repetition' : null),
+    isDraw,
+    positionCounts: resolvedPositionCounts,
   };
 
-  const winnerId =
-    nextState.winner === 'div'
-      ? match.player_div
-      : nextState.winner === 'lashkar'
-      ? match.player_lashkar
-      : null;
+  const winnerId = isDraw
+    ? null
+    : nextState.winner === 'div'
+    ? match.player_div
+    : nextState.winner === 'lashkar'
+    ? match.player_lashkar
+    : null;
+
+  const isFinished = Boolean(winnerId || isDraw);
 
   let ratingDelta: OnlineRatingDelta | null = null;
   let ratingApplied = false;
@@ -1495,6 +1565,11 @@ export async function submitMove(params: {
       ...elo,
     };
     ratingApplied = true;
+  } else if (isDraw && match.player_div && match.player_lashkar) {
+    const divRating = match.player_div_rating ?? 1000;
+    const lashkarRating = match.player_lashkar_rating ?? 1000;
+    ratingDelta = computeEloDrawOutcome(divRating, lashkarRating);
+    ratingApplied = true;
   }
 
   const nextMatchState: BrainCloudMatchStateBlob = {
@@ -1507,8 +1582,9 @@ export async function submitMove(params: {
     player_lashkar_rating: match.player_lashkar_rating,
     turn: nextState.turn,
     move_count: nextState.moveCount,
-    status: winnerId ? 'finished' : 'playing',
+    status: isFinished ? 'finished' : 'playing',
     winner_id: winnerId,
+    is_draw: isDraw,
     rating_applied: ratingApplied,
     rating_delta: ratingDelta,
     created_at: match.created_at,
@@ -1524,6 +1600,7 @@ export async function submitMove(params: {
     turn: nextMatchState.turn,
     move_count: nextMatchState.move_count,
     winner_id: winnerId,
+    is_draw: isDraw,
     rating_delta: ratingDelta,
     created_at: match.created_at,
     match_protocol: match.match_protocol ?? MATCH_PROTOCOL_VERSION,
@@ -1554,7 +1631,7 @@ export async function submitMove(params: {
     const nextVersion =
       typeof rawUpdated?.version === 'number' ? rawUpdated.version : match.version + 1;
 
-    if (winnerId) {
+    if (isFinished) {
       await callAuthenticatedBrainCloud((w, cb) => {
         w.brainCloudClient.asyncMatch.completeMatchWithSummaryData(
           match.ownerId,
@@ -1571,37 +1648,51 @@ export async function submitMove(params: {
 
       // Update caller's Elo on brainCloud leaderboard + profile entity
       if (ratingDelta) {
-        const iWon = ratingDelta.winner_id === myProfileId;
-        const newMyRating = iWon
-          ? ratingDelta.winner_rating ?? player.rating
-          : ratingDelta.loser_rating ?? player.rating;
+        let updatedProfile: PlayerProfile | null = null;
+        if (ratingDelta.is_draw) {
+          const amDiv = match.player_div === myProfileId;
+          const newMyRating = amDiv
+            ? ratingDelta.div_rating ?? player.rating
+            : ratingDelta.lashkar_rating ?? player.rating;
+          updatedProfile = {
+            ...player,
+            id: myProfileId,
+            rating: newMyRating,
+          };
+        } else {
+          const iWon = ratingDelta.winner_id === myProfileId;
+          const newMyRating = iWon
+            ? ratingDelta.winner_rating ?? player.rating
+            : ratingDelta.loser_rating ?? player.rating;
+          updatedProfile = {
+            ...player,
+            id: myProfileId,
+            rating: newMyRating,
+            wins: iWon ? player.wins + 1 : player.wins,
+            losses: iWon ? player.losses : player.losses + 1,
+          };
+        }
 
-        const updatedProfile: PlayerProfile = {
-          ...player,
-          id: myProfileId,
-          rating: newMyRating,
-          wins: iWon ? player.wins + 1 : player.wins,
-          losses: iWon ? player.losses : player.losses + 1,
-        };
-
-        void syncProfileEntityStats(updatedProfile).catch(() => {});
-        void submitScore(newMyRating, {
-          username: updatedProfile.username,
-          avatarId: updatedProfile.avatarId,
-          wins: updatedProfile.wins,
-          losses: updatedProfile.losses,
-          puzzlesSolved: updatedProfile.puzzlesSolved,
-        });
-        void callAuthenticatedBrainCloud((w, cb) => {
-          w.brainCloudClient.matchMaking.setPlayerRating(newMyRating, cb);
-        }).catch(() => {});
+        if (updatedProfile) {
+          void syncProfileEntityStats(updatedProfile).catch(() => {});
+          void submitScore(updatedProfile.rating, {
+            username: updatedProfile.username,
+            avatarId: updatedProfile.avatarId,
+            wins: updatedProfile.wins,
+            losses: updatedProfile.losses,
+            puzzlesSolved: updatedProfile.puzzlesSolved,
+          });
+          void callAuthenticatedBrainCloud((w, cb) => {
+            w.brainCloudClient.matchMaking.setPlayerRating(updatedProfile!.rating, cb);
+          }).catch(() => {});
+        }
       }
     }
 
     const updatedMatch: OnlineMatchRecord = {
       ...match,
       version: nextVersion,
-      status: winnerId ? 'finished' : 'playing',
+      status: isFinished ? 'finished' : 'playing',
       turn: nextState.turn,
       board_state: payload,
       move_count: nextState.moveCount,

@@ -12273,6 +12273,34 @@ var Save = createLucideIcon("save", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Scale = createLucideIcon("scale", [
+	["path", {
+		d: "m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z",
+		key: "7g6ntu"
+	}],
+	["path", {
+		d: "m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z",
+		key: "ijws7r"
+	}],
+	["path", {
+		d: "M7 21h10",
+		key: "1b0cd5"
+	}],
+	["path", {
+		d: "M12 3v18",
+		key: "108xh3"
+	}],
+	["path", {
+		d: "M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2",
+		key: "3gwbw2"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Settings = createLucideIcon("settings", [["path", {
 	d: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
 	key: "1i5ecw"
@@ -13061,6 +13089,33 @@ function serializeBoardState(board, turn) {
 	}
 	return `${key}:${turn}`;
 }
+/**
+* Updates position frequency map after a move.
+* Since captures strictly decrease total Lashkar pieces, previous positions can never recur
+* after a capture — resetting the map keeps payloads compact for online matches.
+*/
+function advancePositionCounts(prevCounts, nextState, wasCapture) {
+	const key = serializeBoardState(nextState.board, nextState.turn);
+	if (wasCapture || !prevCounts) return { [key]: 1 };
+	return {
+		...prevCounts,
+		[key]: (prevCounts[key] ?? 0) + 1
+	};
+}
+function getPositionRepetitionCount(counts, state) {
+	if (!counts) return 0;
+	return counts[serializeBoardState(state.board, state.turn)] ?? 0;
+}
+function applyThreefoldRepetitionCheck(state, counts) {
+	if (state.winner || state.isDraw) return state;
+	if (getPositionRepetitionCount(counts, state) >= 3) return {
+		...state,
+		winner: null,
+		isDraw: true,
+		winReason: "threefold_repetition"
+	};
+	return state;
+}
 function getNearestEnemyDistanceScore(board, move, side) {
 	let minDist = 1e400;
 	for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) {
@@ -13793,6 +13848,59 @@ function saveCompetitiveWin(current, entry) {
 		store: nextStore
 	};
 }
+function saveCompetitiveDraw(current, entry) {
+	const safeDuration = Math.max(1, Math.round(entry.durationSeconds));
+	const totalScore = calculateCompetitiveScore({
+		moves: entry.moves,
+		durationSeconds: safeDuration,
+		lashkarRemaining: entry.lashkarRemaining,
+		mode: "local"
+	});
+	const splitScore = Math.max(1, Math.round(totalScore / 2));
+	const now = Date.now();
+	const suffix = Math.random().toString(36).slice(2, 7);
+	const lashkarRecord = {
+		id: `${now}_draw_l_${suffix}`,
+		playerName: entry.lashkarName.trim() || "بازیکن لشکر",
+		mode: "local",
+		side: "lashkar",
+		moves: entry.moves,
+		durationSeconds: safeDuration,
+		score: splitScore,
+		isDraw: true,
+		lashkarRemaining: entry.lashkarRemaining,
+		capturedCount: entry.capturedCount,
+		createdAt: now
+	};
+	const divRecord = {
+		id: `${now}_draw_d_${suffix}`,
+		playerName: entry.divName.trim() || "بازیکن دیو",
+		mode: "local",
+		side: "div",
+		moves: entry.moves,
+		durationSeconds: safeDuration,
+		score: splitScore,
+		isDraw: true,
+		lashkarRemaining: entry.lashkarRemaining,
+		capturedCount: entry.capturedCount,
+		createdAt: now
+	};
+	const combined = sortCompetitiveRecords([
+		...current.competitiveRecords,
+		lashkarRecord,
+		divRecord
+	]).slice(0, 50);
+	const nextStore = {
+		...current,
+		competitiveRecords: combined
+	};
+	persistRecords(nextStore);
+	return {
+		splitScore,
+		totalScore,
+		store: nextStore
+	};
+}
 function getStageSummaryStats(store, stagesList = []) {
 	const values = Object.values(store.stageBest);
 	const stageMap = new Map(stagesList.map((s) => [s.id, s]));
@@ -13813,7 +13921,7 @@ function getStageSummaryStats(store, stagesList = []) {
 }
 // src/components/GameOverModal.tsx
 var GameOverModal = ({ mode, gameState, lashkarName, divName, activeStage, stageMovesUsed, elapsedSeconds, stageFailedByMoveLimit, isNewRecord, stageStars, recordScore, onlineSummary, onRestart, onFindNewOnlineMatch, onNextStage, onOpenStageList, onOpenLeaderboard, onBackToMenu }) => {
-	if (!(Boolean(gameState.winner) || mode === "stages" && stageFailedByMoveLimit)) return null;
+	if (!(Boolean(gameState.winner) || Boolean(gameState.isDraw) || mode === "stages" && stageFailedByMoveLimit)) return null;
 	const remaining = countRemainingLashkar(gameState.board);
 	const formattedTime = formatDuration(elapsedSeconds);
 	if (mode === "stages" && activeStage) {
@@ -13962,7 +14070,8 @@ var GameOverModal = ({ mode, gameState, lashkarName, divName, activeStage, stage
 	if (mode === "online" && onlineSummary) {
 		const delta = onlineSummary.ratingDelta ?? 0;
 		const deltaText = delta > 0 ? `+${toPersianNumber(delta)}` : delta < 0 ? `-${toPersianNumber(Math.abs(delta))}` : toPersianNumber(0);
-		const onlineReason = onlineSummary.wasForfeit ? onlineSummary.isWinner ? `حریف (${onlineSummary.opponentName}) بازی را ترک کرد و پیروزی به نام شما ثبت شد.` : "شما بازی را ترک کردید و پیروزی برای حریف ثبت شد." : gameState.winReason === "div_trapped" ? "هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی باقی نماند." : gameState.winReason === "lashkar_depleted" ? `تعداد مهره‌های لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره).` : "هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.";
+		const isDraw = Boolean(onlineSummary.isDraw || gameState.isDraw);
+		const onlineReason = isDraw ? "به دلیل ۳ بار تکرار وضعیت و حرکت دو بازیکن، مسابقه با نتیجه مساوی پایان یافت و امتیازها بین دو بازیکن تقسیم شد." : onlineSummary.wasForfeit ? onlineSummary.isWinner ? `حریف (${onlineSummary.opponentName}) بازی را ترک کرد و پیروزی به نام شما ثبت شد.` : "شما بازی را ترک کردید و پیروزی برای حریف ثبت شد." : gameState.winReason === "div_trapped" ? "هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی باقی نماند." : gameState.winReason === "lashkar_depleted" ? `تعداد مهره‌های لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره).` : "هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.";
 		return /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 			dir: "rtl",
 			className: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/55 backdrop-blur-[2px]",
@@ -13973,8 +14082,8 @@ var GameOverModal = ({ mode, gameState, lashkarName, divName, activeStage, stage
 				className: "animate-panel-enter w-full max-w-md rounded-3xl bg-[#FAF6EE] border border-stone-900/15 shadow-2xl p-6 sm:p-7 text-center",
 				children: [
 					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: `w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-3 ${onlineSummary.isWinner ? "bg-amber-100 text-amber-800 border border-amber-300" : "bg-red-100 text-red-800 border border-red-300"}`,
-						children: onlineSummary.isWinner ? /* @__PURE__ */ import_jsx_runtime.jsx(Trophy, { className: "w-7 h-7" }) : onlineSummary.mySide === "lashkar" ? /* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-7 h-7" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "w-7 h-7" })
+						className: `w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-3 ${isDraw ? "bg-teal-100 text-teal-800 border border-teal-300" : onlineSummary.isWinner ? "bg-amber-100 text-amber-800 border border-amber-300" : "bg-red-100 text-red-800 border border-red-300"}`,
+						children: isDraw ? /* @__PURE__ */ import_jsx_runtime.jsx(Scale, { className: "w-7 h-7" }) : onlineSummary.isWinner ? /* @__PURE__ */ import_jsx_runtime.jsx(Trophy, { className: "w-7 h-7" }) : onlineSummary.mySide === "lashkar" ? /* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-7 h-7" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "w-7 h-7" })
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "text-xs font-bold text-teal-900",
@@ -13990,7 +14099,7 @@ var GameOverModal = ({ mode, gameState, lashkarName, divName, activeStage, stage
 					/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
 						id: "game-over-title",
 						className: "mt-1 font-display-fa text-3xl font-bold text-stone-900",
-						children: onlineSummary.isWinner ? "پیروزی در نبرد آنلاین!" : "پایان مسابقه آنلاین"
+						children: isDraw ? "مسابقه مساوی شد!" : onlineSummary.isWinner ? "پیروزی در نبرد آنلاین!" : "پایان مسابقه آنلاین"
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsx("p", {
 						className: "mt-2.5 text-sm leading-6 text-stone-700",
@@ -14050,9 +14159,10 @@ var GameOverModal = ({ mode, gameState, lashkarName, divName, activeStage, stage
 			})
 		});
 	}
+	const isDraw = Boolean(gameState.isDraw && !gameState.winner);
 	const isLashkarWin = gameState.winner === "lashkar";
 	const winnerName = isLashkarWin ? lashkarName : divName;
-	const reasonText = gameState.winReason === "div_trapped" ? "هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی برای آن‌ها باقی نماند." : gameState.winReason === "lashkar_depleted" ? `تعداد مهره‌های باقی‌مانده لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره) و دیگر امکان محاصره دیوها وجود ندارد.` : "هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.";
+	const reasonText = isDraw ? "به دلیل ۳ بار تکرار وضعیت و حرکت دو بازیکن، بازی با نتیجه مساوی پایان یافت و امتیازها به‌طور مساوی بین دو بازیکن تقسیم شد." : gameState.winReason === "div_trapped" ? "هر سه دیو به‌طور کامل محاصره شدند و هیچ حرکت یا پرش مجازی برای آن‌ها باقی نماند." : gameState.winReason === "lashkar_depleted" ? `تعداد مهره‌های باقی‌مانده لشکر به ${toPersianNumber(remaining)} عدد رسید (کمتر از ۱۰ مهره) و دیگر امکان محاصره دیوها وجود ندارد.` : "هیچ حرکت مجازی برای مهره‌های لشکر باقی نمانده است.";
 	return /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 		className: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/55 backdrop-blur-[2px]",
 		role: "dialog",
@@ -14062,19 +14172,19 @@ var GameOverModal = ({ mode, gameState, lashkarName, divName, activeStage, stage
 			className: "animate-panel-enter w-full max-w-md rounded-3xl bg-[#FAF6EE] border border-stone-900/15 shadow-2xl p-6 sm:p-7 text-center",
 			children: [
 				/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-					className: `w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-4 ${isLashkarWin ? "bg-amber-100 text-amber-800 border border-amber-300" : "bg-red-100 text-red-800 border border-red-300"}`,
-					children: isLashkarWin ? /* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-7 h-7" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "w-7 h-7" })
+					className: `w-14 h-14 mx-auto rounded-full flex items-center justify-center mb-4 ${isDraw ? "bg-teal-100 text-teal-800 border border-teal-300" : isLashkarWin ? "bg-amber-100 text-amber-800 border border-amber-300" : "bg-red-100 text-red-800 border border-red-300"}`,
+					children: isDraw ? /* @__PURE__ */ import_jsx_runtime.jsx(Scale, { className: "w-7 h-7" }) : isLashkarWin ? /* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-7 h-7" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "w-7 h-7" })
 				}),
 				/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
 					id: "game-over-title",
 					className: "font-display-fa text-3xl font-bold text-stone-900",
-					children: isLashkarWin ? "پیروزی لشکر!" : "پیروزی دیوها!"
+					children: isDraw ? "بازی مساوی شد!" : isLashkarWin ? "پیروزی لشکر!" : "پیروزی دیوها!"
 				}),
-				/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+				/* @__PURE__ */ import_jsx_runtime.jsx("p", {
 					className: "mt-1 text-sm font-bold text-teal-900",
-					children: ["برنده: ", winnerName]
+					children: isDraw ? `${lashkarName} و ${divName} (تقسیم امتیاز)` : `برنده: ${winnerName}`
 				}),
-				isNewRecord && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				isNewRecord && !isDraw && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					className: "mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold",
 					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Trophy, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
 						"برترین رکورد جدید: ",
@@ -14114,7 +14224,7 @@ var GameOverModal = ({ mode, gameState, lashkarName, divName, activeStage, stage
 						})] }),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
 							className: "text-stone-500",
-							children: "امتیاز"
+							children: isDraw ? "سهم هر نفر" : "امتیاز"
 						}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 							className: "mt-1 text-base sm:text-lg font-bold text-amber-800 tabular-nums",
 							children: recordScore ? formatScore(recordScore) : "—"
@@ -41892,18 +42002,22 @@ function createSearchSessionId() {
 	return `seek_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 function buildInitialOnlineBoardPayload() {
+	const initialBoard = createInitialBoard();
 	return {
-		board: createInitialBoard(),
+		board: initialBoard,
 		lashkarCount: 25,
 		capturedCount: 0,
 		lastMove: null,
-		winReason: null
+		winReason: null,
+		isDraw: false,
+		positionCounts: { [serializeBoardState(initialBoard, "lashkar")]: 1 }
 	};
 }
 function matchRecordToGameState(match) {
 	const payload = match.board_state ?? buildInitialOnlineBoardPayload();
+	const isDraw = Boolean(payload.isDraw || payload.winReason === "threefold_repetition");
 	let winner = null;
-	if (match.winner_id) {
+	if (!isDraw && match.winner_id) {
 		if (match.winner_id === match.player_div) winner = "div";
 		else if (match.winner_id === match.player_lashkar) winner = "lashkar";
 	}
@@ -41913,7 +42027,8 @@ function matchRecordToGameState(match) {
 		moveCount: match.move_count,
 		capturedCount: payload.capturedCount ?? 0,
 		winner,
-		winReason: payload.winReason ?? null,
+		isDraw,
+		winReason: payload.winReason ?? (isDraw ? "threefold_repetition" : null),
 		lastMove: payload.lastMove ?? null
 	};
 }
@@ -41934,6 +42049,21 @@ function computeEloOutcome(winnerRating, loserRating) {
 		loser_rating: newLoserRating
 	};
 }
+function computeEloDrawOutcome(divRating, lashkarRating) {
+	const expectedDiv = 1 / (1 + Math.pow(10, (lashkarRating - divRating) / 400));
+	const expectedLashkar = 1 - expectedDiv;
+	const divRawDelta = Math.round(32 * (.5 - expectedDiv));
+	const lashkarRawDelta = Math.round(32 * (.5 - expectedLashkar));
+	const newDivRating = Math.max(100, divRating + divRawDelta);
+	const newLashkarRating = Math.max(100, lashkarRating + lashkarRawDelta);
+	return {
+		is_draw: true,
+		div_delta: newDivRating - divRating,
+		lashkar_delta: newLashkarRating - lashkarRating,
+		div_rating: newDivRating,
+		lashkar_rating: newLashkarRating
+	};
+}
 function parseRawAsyncMatch(raw) {
 	const matchId = raw?.matchId;
 	const ownerId = raw?.ownerId;
@@ -41943,18 +42073,21 @@ function parseRawAsyncMatch(raw) {
 	const boardPayload = ms.board_state ?? sm.board_state ?? buildInitialOnlineBoardPayload();
 	const rawStatusField = typeof raw.status === "string" ? raw.status : raw.status?.status;
 	const statusStr = String(rawStatusField ?? ms.status ?? sm.status ?? "PENDING").toUpperCase();
-	const isCompleted = statusStr === "COMPLETE" || statusStr === "ABANDONED" || statusStr === "EXPIRED" || ms.status === "finished" || sm.status === "finished" || Boolean(ms.winner_id || sm.winner_id);
+	const isDrawResult = Boolean(ms.is_draw || sm.is_draw || boardPayload.isDraw || boardPayload.winReason === "threefold_repetition");
+	const isCompleted = statusStr === "COMPLETE" || statusStr === "ABANDONED" || statusStr === "EXPIRED" || ms.status === "finished" || sm.status === "finished" || isDrawResult || Boolean(ms.winner_id || sm.winner_id);
 	const playerDiv = typeof (ms.player_div ?? sm.player_div) === "string" && String(ms.player_div ?? sm.player_div).trim().length > 0 ? String(ms.player_div ?? sm.player_div).trim() : null;
 	const playerLashkar = typeof (ms.player_lashkar ?? sm.player_lashkar) === "string" && String(ms.player_lashkar ?? sm.player_lashkar).trim().length > 0 ? String(ms.player_lashkar ?? sm.player_lashkar).trim() : null;
-	let winnerId = ms.winner_id ?? sm.winner_id ?? null;
-	if (statusStr === "ABANDONED" && !winnerId && sm.forfeitBy) winnerId = sm.forfeitBy === playerDiv ? playerLashkar : playerDiv;
+	let winnerId = isDrawResult ? null : ms.winner_id ?? sm.winner_id ?? null;
+	if (statusStr === "ABANDONED" && !winnerId && !isDrawResult && sm.forfeitBy) winnerId = sm.forfeitBy === playerDiv ? playerLashkar : playerDiv;
 	const rawCreatedAt = typeof ms.created_at === "number" ? ms.created_at : typeof sm.created_at === "number" ? sm.created_at : typeof raw.createdAt === "number" ? raw.createdAt : typeof raw.updatedAt === "number" ? raw.updatedAt : void 0;
 	const normalizedBoard = {
 		board: boardPayload.board,
 		lashkarCount: typeof boardPayload.lashkarCount === "number" ? boardPayload.lashkarCount : countRemainingLashkar(boardPayload.board),
 		capturedCount: boardPayload.capturedCount ?? 0,
 		lastMove: boardPayload.lastMove ?? null,
-		winReason: boardPayload.winReason ?? (statusStr === "ABANDONED" ? "opponent_forfeit" : null)
+		winReason: boardPayload.winReason ?? (isDrawResult ? "threefold_repetition" : statusStr === "ABANDONED" ? "opponent_forfeit" : null),
+		isDraw: isDrawResult,
+		positionCounts: boardPayload.positionCounts && typeof boardPayload.positionCounts === "object" ? boardPayload.positionCounts : void 0
 	};
 	return {
 		id: matchId,
@@ -42666,16 +42799,21 @@ async function submitMove(params) {
 		offline: true,
 		error: "اتصال اینترنت قطع است؛ حرکت ثبت نشد."
 	};
-	const { match, player, nextState } = params;
+	const { match, player, nextState, nextPositionCounts } = params;
 	const myProfileId = getBrainCloudProfileId() ?? player.id;
+	const resolvedPositionCounts = nextPositionCounts ?? advancePositionCounts(match.board_state?.positionCounts, nextState, Boolean(nextState.lastMove?.capturedAt));
+	const isDraw = Boolean(nextState.isDraw && !nextState.winner);
 	const payload = {
 		board: nextState.board,
 		lashkarCount: countRemainingLashkar(nextState.board),
 		capturedCount: nextState.capturedCount,
 		lastMove: nextState.lastMove,
-		winReason: nextState.winReason
+		winReason: nextState.winReason ?? (isDraw ? "threefold_repetition" : null),
+		isDraw,
+		positionCounts: resolvedPositionCounts
 	};
-	const winnerId = nextState.winner === "div" ? match.player_div : nextState.winner === "lashkar" ? match.player_lashkar : null;
+	const winnerId = isDraw ? null : nextState.winner === "div" ? match.player_div : nextState.winner === "lashkar" ? match.player_lashkar : null;
+	const isFinished = Boolean(winnerId || isDraw);
 	let ratingDelta = null;
 	let ratingApplied = false;
 	if (winnerId && match.player_div && match.player_lashkar) {
@@ -42685,6 +42823,9 @@ async function submitMove(params) {
 			loser_id: loserId,
 			...computeEloOutcome(winnerId === match.player_div ? match.player_div_rating ?? 1e3 : match.player_lashkar_rating ?? 1e3, loserId === match.player_div ? match.player_div_rating ?? 1e3 : match.player_lashkar_rating ?? 1e3)
 		};
+		ratingApplied = true;
+	} else if (isDraw && match.player_div && match.player_lashkar) {
+		ratingDelta = computeEloDrawOutcome(match.player_div_rating ?? 1e3, match.player_lashkar_rating ?? 1e3);
 		ratingApplied = true;
 	}
 	const nextMatchState = {
@@ -42697,8 +42838,9 @@ async function submitMove(params) {
 		player_lashkar_rating: match.player_lashkar_rating,
 		turn: nextState.turn,
 		move_count: nextState.moveCount,
-		status: winnerId ? "finished" : "playing",
+		status: isFinished ? "finished" : "playing",
 		winner_id: winnerId,
+		is_draw: isDraw,
 		rating_applied: ratingApplied,
 		rating_delta: ratingDelta,
 		created_at: match.created_at,
@@ -42711,6 +42853,7 @@ async function submitMove(params) {
 		turn: nextMatchState.turn,
 		move_count: nextMatchState.move_count,
 		winner_id: winnerId,
+		is_draw: isDraw,
 		rating_delta: ratingDelta,
 		created_at: match.created_at,
 		match_protocol: match.match_protocol ?? MATCH_PROTOCOL_VERSION,
@@ -42726,7 +42869,7 @@ async function submitMove(params) {
 			w.brainCloudClient.asyncMatch.submitTurn(match.ownerId, match.id, match.version, nextMatchState, "", nextPlayerId ?? myProfileId, summary, {}, cb);
 		})).data;
 		const nextVersion = typeof rawUpdated?.version === "number" ? rawUpdated.version : match.version + 1;
-		if (winnerId) {
+		if (isFinished) {
 			await callAuthenticatedBrainCloud((w, cb) => {
 				w.brainCloudClient.asyncMatch.completeMatchWithSummaryData(match.ownerId, match.id, "", summary, cb);
 			}).catch(async () => {
@@ -42735,26 +42878,38 @@ async function submitMove(params) {
 				}).catch(() => {});
 			});
 			if (ratingDelta) {
-				const iWon = ratingDelta.winner_id === myProfileId;
-				const newMyRating = iWon ? ratingDelta.winner_rating ?? player.rating : ratingDelta.loser_rating ?? player.rating;
-				const updatedProfile = {
-					...player,
-					id: myProfileId,
-					rating: newMyRating,
-					wins: iWon ? player.wins + 1 : player.wins,
-					losses: iWon ? player.losses : player.losses + 1
-				};
-				syncProfileEntityStats(updatedProfile).catch(() => {});
-				submitScore(newMyRating, {
-					username: updatedProfile.username,
-					avatarId: updatedProfile.avatarId,
-					wins: updatedProfile.wins,
-					losses: updatedProfile.losses,
-					puzzlesSolved: updatedProfile.puzzlesSolved
-				});
-				callAuthenticatedBrainCloud((w, cb) => {
-					w.brainCloudClient.matchMaking.setPlayerRating(newMyRating, cb);
-				}).catch(() => {});
+				let updatedProfile = null;
+				if (ratingDelta.is_draw) {
+					const newMyRating = match.player_div === myProfileId ? ratingDelta.div_rating ?? player.rating : ratingDelta.lashkar_rating ?? player.rating;
+					updatedProfile = {
+						...player,
+						id: myProfileId,
+						rating: newMyRating
+					};
+				} else {
+					const iWon = ratingDelta.winner_id === myProfileId;
+					const newMyRating = iWon ? ratingDelta.winner_rating ?? player.rating : ratingDelta.loser_rating ?? player.rating;
+					updatedProfile = {
+						...player,
+						id: myProfileId,
+						rating: newMyRating,
+						wins: iWon ? player.wins + 1 : player.wins,
+						losses: iWon ? player.losses : player.losses + 1
+					};
+				}
+				if (updatedProfile) {
+					syncProfileEntityStats(updatedProfile).catch(() => {});
+					submitScore(updatedProfile.rating, {
+						username: updatedProfile.username,
+						avatarId: updatedProfile.avatarId,
+						wins: updatedProfile.wins,
+						losses: updatedProfile.losses,
+						puzzlesSolved: updatedProfile.puzzlesSolved
+					});
+					callAuthenticatedBrainCloud((w, cb) => {
+						w.brainCloudClient.matchMaking.setPlayerRating(updatedProfile.rating, cb);
+					}).catch(() => {});
+				}
 			}
 		}
 		return {
@@ -42762,7 +42917,7 @@ async function submitMove(params) {
 			data: {
 				...match,
 				version: nextVersion,
-				status: winnerId ? "finished" : "playing",
+				status: isFinished ? "finished" : "playing",
 				turn: nextState.turn,
 				board_state: payload,
 				move_count: nextState.moveCount,
@@ -43502,10 +43657,14 @@ var LeaderboardModal = ({ isOpen, initialTab = "stages", records, currentPlayerI
 													rec.side === "lashkar" ? "لشکر" : "دیو",
 													" ·",
 													" ",
-													rec.mode === "ai" ? `هوش مصنوعی (${DIFFICULTY_LABELS$1[rec.difficulty ?? "medium"]})` : "دونفره"
+													rec.mode === "ai" ? `هوش مصنوعی (${DIFFICULTY_LABELS$1[rec.difficulty ?? "medium"]})` : rec.isDraw ? "دونفره (مساوی)" : "دونفره"
 												] }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 													className: "tabular-nums text-amber-800 font-semibold",
-													children: [formatScore(score), " امتیاز"]
+													children: [
+														formatScore(score),
+														" امتیاز",
+														rec.isDraw ? " (سهم مساوی)" : ""
+													]
 												})]
 											})]
 										})]
@@ -43731,6 +43890,10 @@ var OnlineMatchmakingModal = ({ isOpen, phase, profile, selectedSide, assignedSi
 								children: "نقش خود را برای بازی جدید انتخاب کنید تا حریف به‌صورت تصادفی از نقش مقابل انتخاب شود:"
 							}),
 							renderRolePicker(),
+							/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+								className: "rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-2 text-[11px] leading-5 text-amber-950",
+								children: "قانون بازی دونفره: سه بار تکرار وضعیت و حرکت دو بازیکن باعث پایان بازی با نتیجه مساوی و تقسیم امتیازها می‌شود."
+							}),
 							/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 								type: "button",
 								onClick: () => void onStartSearch(void 0, selectedSide),
@@ -45016,16 +45179,36 @@ var RulesPanel = () => {
 					className: "py-3.5",
 					children: [/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
 						className: "font-bold text-stone-900 mb-1",
-						children: "۴. شرایط پیروزی"
+						children: "۴. شرایط پیروزی و مساوی"
 					}), /* @__PURE__ */ import_jsx_runtime.jsxs("ul", {
 						className: "space-y-1.5 text-stone-700",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("li", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
-							className: "text-amber-900",
-							children: "برد لشکر:"
-						}), " هر ۳ دیو کاملاً محاصره شوند و هیچ حرکت یا پرش مجازی نداشته باشند."] }), /* @__PURE__ */ import_jsx_runtime.jsxs("li", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
-							className: "text-red-900",
-							children: "برد دیو:"
-						}), " تعداد کل مهره‌های لشکر به کمتر از ۱۰ مهره برسد و دیگر توان محاصره دیوها را نداشته باشند."] })]
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsxs("li", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+								className: "text-amber-900",
+								children: "برد لشکر:"
+							}), " هر ۳ دیو کاملاً محاصره شوند و هیچ حرکت یا پرش مجازی نداشته باشند."] }),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("li", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+								className: "text-red-900",
+								children: "برد دیو:"
+							}), " تعداد کل مهره‌های لشکر به کمتر از ۱۰ مهره برسد و دیگر توان محاصره دیوها را نداشته باشند."] }),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("li", { children: [
+								/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+									className: "text-teal-900",
+									children: "مساوی (تکرار حرکت در بازی دونفره):"
+								}),
+								" در بازی‌های دونفره (آفلاین و آنلاین)، اگر یک وضعیت صفحه و نوبت توسط دو بازیکن ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+									className: "font-semibold text-stone-900",
+									children: "۳ بار تکرار شود"
+								}),
+								"، بازی بلافاصله با نتیجه ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+									className: "font-semibold text-stone-900",
+									children: "مساوی"
+								}),
+								" پایان می‌یابد و امتیازها بین دو بازیکن تقسیم می‌شود."
+							] })
+						]
 					})]
 				}),
 				/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -45792,13 +45975,20 @@ var SetupWizard = ({ step, mode, humanSide, difficulty, player1Name, player2Name
 						step === "players" && mode === "local" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "space-y-3 sm:space-y-4",
 							children: [
-								/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
-									className: "font-display-fa text-xl sm:text-2xl font-bold text-stone-900",
-									children: "نام بازیکنان و نقش‌ها"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-									className: "mt-0.5 text-xs sm:text-sm text-stone-600",
-									children: "بازی همیشه با نوبت بازیکن «لشکر» آغاز می‌شود."
-								})] }),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
+									/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
+										className: "font-display-fa text-xl sm:text-2xl font-bold text-stone-900",
+										children: "نام بازیکنان و نقش‌ها"
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+										className: "mt-0.5 text-xs sm:text-sm text-stone-600",
+										children: "بازی همیشه با نوبت بازیکن «لشکر» آغاز می‌شود."
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+										className: "mt-1.5 rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1.5 text-[11px] sm:text-xs text-amber-950 leading-5",
+										children: "قانون بازی دونفره: سه بار تکرار وضعیت و حرکت دو بازیکن باعث پایان بازی با نتیجه مساوی و تقسیم امتیازها می‌شود."
+									})
+								] }),
 								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -46618,6 +46808,8 @@ function App() {
 	const [elapsedSeconds, setElapsedSeconds] = import_react.useState(0);
 	const [gameState, setGameState] = import_react.useState(() => createInitialGameState());
 	const [history, setHistory] = import_react.useState([]);
+	const [positionCounts, setPositionCounts] = import_react.useState({});
+	const [showTwoPlayerDrawNotice, setShowTwoPlayerDrawNotice] = import_react.useState(false);
 	const [selected, setSelected] = import_react.useState(null);
 	const [soundEnabled, setSoundEnabled] = import_react.useState(initialPrefs.soundEnabled ?? true);
 	const [isAIThinking, setIsAIThinking] = import_react.useState(false);
@@ -46771,10 +46963,21 @@ function App() {
 		stageMovesUsed
 	]);
 	const aiSide = mode === "stages" ? "div" : humanSide === "lashkar" ? "div" : "lashkar";
-	const isAITurn = screen === "playing" && !gameState.winner && !stageFailedByMoveLimit && (mode === "ai" && gameState.turn === aiSide || mode === "stages" && gameState.turn === "div");
+	const isGameEnded = Boolean(gameState.winner || gameState.isDraw);
+	const isAITurn = screen === "playing" && !isGameEnded && !stageFailedByMoveLimit && (mode === "ai" && gameState.turn === aiSide || mode === "stages" && gameState.turn === "div");
 	const myOnlineSide = import_react.useMemo(() => onlineMatch ? getMyOnlineSide(onlineMatch, getBrainCloudProfileId() ?? profile.id) : null, [onlineMatch, profile.id]);
-	const isMyOnlineTurn = mode === "online" && screen === "playing" && Boolean(onlineMatch) && onlineMatch?.status === "playing" && !gameState.winner && myOnlineSide === gameState.turn;
+	const isMyOnlineTurn = mode === "online" && screen === "playing" && Boolean(onlineMatch) && onlineMatch?.status === "playing" && !isGameEnded && myOnlineSide === gameState.turn;
 	const isBoardLockedForOnline = mode === "online" && (!isMyOnlineTurn || isSubmittingOnlineMove);
+	const currentRepetitionCount = import_react.useMemo(() => {
+		if (mode !== "local" && mode !== "online" || isGameEnded) return 0;
+		return getPositionRepetitionCount(mode === "online" ? onlineMatch?.board_state?.positionCounts ?? positionCounts : positionCounts, gameState);
+	}, [
+		mode,
+		isGameEnded,
+		onlineMatch?.board_state?.positionCounts,
+		positionCounts,
+		gameState
+	]);
 	const lashkarName = import_react.useMemo(() => {
 		if (mode === "online") {
 			if (myOnlineSide === "lashkar") return profile.username.trim() || onlineMatch?.player_lashkar_name || "شما";
@@ -46831,13 +47034,13 @@ function App() {
 		return 25;
 	}, [mode, activeStage]);
 	const legalMovesFromSelected = import_react.useMemo(() => {
-		if (!selected || gameState.winner || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline) return [];
+		if (!selected || isGameEnded || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline) return [];
 		return getLegalMovesForCell(gameState.board, gameState.turn, selected);
 	}, [
 		selected,
 		gameState.board,
 		gameState.turn,
-		gameState.winner,
+		isGameEnded,
 		stageFailedByMoveLimit,
 		isAITurn,
 		isBoardLockedForOnline
@@ -46873,7 +47076,7 @@ function App() {
 		leaderboardState.open,
 		isProfileOpen
 	]);
-	const isMatchActive = screen === "playing" && !gameState.winner && !stageFailedByMoveLimit && !pendingConfirmAction && !activeInfoDialog && !isProfileOpen && !onlineLobbyOpen && !leaderboardState.open;
+	const isMatchActive = screen === "playing" && !isGameEnded && !stageFailedByMoveLimit && !pendingConfirmAction && !activeInfoDialog && !isProfileOpen && !onlineLobbyOpen && !leaderboardState.open;
 	import_react.useEffect(() => {
 		if (!isMatchActive) return;
 		const timer = window.setInterval(() => {
@@ -46885,7 +47088,13 @@ function App() {
 	}, [isMatchActive]);
 	const executeMove = import_react.useCallback((move) => {
 		setHistory((prev) => [...prev, gameState]);
-		const nextState = applyMove(gameState, move);
+		const rawNextState = applyMove(gameState, move);
+		let nextState = rawNextState;
+		if (mode === "local") {
+			const nextCounts = advancePositionCounts(positionCounts, rawNextState, Boolean(move.capturedAt));
+			setPositionCounts(nextCounts);
+			nextState = applyThreefoldRepetitionCheck(rawNextState, nextCounts);
+		}
 		setGameState(nextState);
 		setSelected(null);
 		if (mode === "stages" && activeStage && nextState.winner === "lashkar") {
@@ -46904,6 +47113,26 @@ function App() {
 			});
 			setProfile(nextProfile);
 			silentBackgroundSync(nextProfile, result.store);
+			playWinSound(soundEnabled);
+			return;
+		}
+		if (mode === "local" && nextState.isDraw) {
+			const remaining = countRemainingLashkar(nextState.board);
+			const duration = Math.max(1, elapsedSeconds);
+			const drawResult = saveCompetitiveDraw(records, {
+				lashkarName,
+				divName,
+				moves: nextState.moveCount,
+				durationSeconds: duration,
+				lashkarRemaining: remaining,
+				capturedCount: nextState.capturedCount
+			});
+			setRecords(drawResult.store);
+			setLastWinMeta({
+				isNewRecord: false,
+				stars: null,
+				score: drawResult.splitScore
+			});
 			playWinSound(soundEnabled);
 			return;
 		}
@@ -46949,6 +47178,7 @@ function App() {
 		else playMoveSound(soundEnabled);
 	}, [
 		gameState,
+		positionCounts,
 		mode,
 		activeStage,
 		elapsedSeconds,
@@ -46992,6 +47222,28 @@ function App() {
 		onlineProfileSyncedMatchIdRef.current = finishedMatch.id;
 		const deltaObj = finishedMatch.rating_delta;
 		const pid = getBrainCloudProfileId() ?? profileRef.current.id;
+		if (deltaObj?.is_draw) {
+			const base = profileRef.current;
+			const nextRating = finishedMatch.player_div === pid ? deltaObj.div_rating ?? base.rating + (deltaObj.div_delta ?? 0) : deltaObj.lashkar_rating ?? base.rating + (deltaObj.lashkar_delta ?? 0);
+			const merged = {
+				...base,
+				rating: nextRating,
+				pendingSync: false,
+				lastSyncedAt: Date.now(),
+				updatedAt: Date.now()
+			};
+			persistPlayerProfile(merged);
+			setProfile(merged);
+			syncProfileEntityStats(merged).catch(() => {});
+			submitScore(merged.rating, {
+				username: merged.username,
+				avatarId: merged.avatarId,
+				wins: merged.wins,
+				losses: merged.losses,
+				puzzlesSolved: merged.puzzlesSolved
+			});
+			return;
+		}
 		const isWinner = deltaObj?.winner_id === pid || finishedMatch.winner_id === pid;
 		const isLoser = deltaObj?.loser_id === pid || Boolean(finishedMatch.winner_id) && finishedMatch.winner_id !== pid;
 		if (deltaObj && (isWinner || isLoser)) {
@@ -47062,6 +47314,7 @@ function App() {
 					});
 				}
 				if (prev?.status === "waiting" && updated.status === "playing") {
+					const nextGs = matchRecordToGameState(updated);
 					setMode("online");
 					setActiveStage(null);
 					setShowStageHint(false);
@@ -47072,11 +47325,13 @@ function App() {
 					});
 					setElapsedSeconds(0);
 					setHistory([]);
+					setPositionCounts(updated.board_state?.positionCounts ?? { [serializeBoardState(nextGs.board, nextGs.turn)]: 1 });
+					setShowTwoPlayerDrawNotice(true);
 					setSelected(null);
 					setIsAIThinking(false);
 					setIsDropdownOpen(false);
 					setOnlineMoveError(null);
-					setGameState(matchRecordToGameState(updated));
+					setGameState(nextGs);
 					setOnlineLobbyOpen(false);
 					setOnlineLobbyPhase("idle");
 					setScreen("playing");
@@ -47085,7 +47340,9 @@ function App() {
 				}
 				if (updated.status === "playing" || updated.status === "finished") {
 					if (!prev || updated.move_count > prev.move_count || updated.version > prev.version || updated.status !== prev.status || updated.winner_id !== prev.winner_id) {
-						setGameState(matchRecordToGameState(updated));
+						const nextGs = matchRecordToGameState(updated);
+						setGameState(nextGs);
+						if (updated.board_state?.positionCounts) setPositionCounts(updated.board_state.positionCounts);
 						setSelected(null);
 						setOnlineMoveError(null);
 						if (updated.status === "finished") {
@@ -47177,6 +47434,7 @@ function App() {
 		setOnlineMoveError(null);
 		setOnlineConnectionState("connected");
 		if (match.status === "playing") {
+			const nextGs = matchRecordToGameState(match);
 			setMode("online");
 			setActiveStage(null);
 			setShowStageHint(false);
@@ -47187,10 +47445,12 @@ function App() {
 			});
 			setElapsedSeconds(0);
 			setHistory([]);
+			setPositionCounts(match.board_state?.positionCounts ?? { [serializeBoardState(nextGs.board, nextGs.turn)]: 1 });
+			setShowTwoPlayerDrawNotice(true);
 			setSelected(null);
 			setIsAIThinking(false);
 			setIsDropdownOpen(false);
-			setGameState(matchRecordToGameState(match));
+			setGameState(nextGs);
 			setOnlineLobbyOpen(false);
 			setOnlineLobbyPhase("idle");
 			setScreen("playing");
@@ -47234,6 +47494,7 @@ function App() {
 		await leaveOrForfeitMatch(waitingMatch, profileRef.current, "waiting");
 	}, []);
 	const handleStartMatch = import_react.useCallback(() => {
+		const initial = createInitialGameState();
 		setOnlineMatch(null);
 		setOnlineOpponent(null);
 		setOnlineMoveError(null);
@@ -47245,13 +47506,15 @@ function App() {
 			score: null
 		});
 		setElapsedSeconds(0);
-		setGameState(createInitialGameState());
+		setGameState(initial);
 		setHistory([]);
+		setPositionCounts(mode === "local" ? { [serializeBoardState(initial.board, initial.turn)]: 1 } : {});
+		setShowTwoPlayerDrawNotice(mode === "local");
 		setSelected(null);
 		setIsAIThinking(false);
 		setIsDropdownOpen(false);
 		setScreen("playing");
-	}, []);
+	}, [mode]);
 	const handleStartStage = import_react.useCallback((stage) => {
 		setOnlineMatch(null);
 		setOnlineOpponent(null);
@@ -47267,6 +47530,8 @@ function App() {
 		setElapsedSeconds(0);
 		setGameState(createStageGameState(stage));
 		setHistory([]);
+		setPositionCounts({});
+		setShowTwoPlayerDrawNotice(false);
 		setSelected(null);
 		setIsAIThinking(false);
 		setIsDropdownOpen(false);
@@ -47280,8 +47545,16 @@ function App() {
 			score: null
 		});
 		setElapsedSeconds(0);
-		if (mode === "stages" && activeStage) setGameState(createStageGameState(activeStage));
-		else setGameState(createInitialGameState());
+		if (mode === "stages" && activeStage) {
+			setGameState(createStageGameState(activeStage));
+			setPositionCounts({});
+			setShowTwoPlayerDrawNotice(false);
+		} else {
+			const initial = createInitialGameState();
+			setGameState(initial);
+			setPositionCounts(mode === "local" ? { [serializeBoardState(initial.board, initial.turn)]: 1 } : {});
+			setShowTwoPlayerDrawNotice(mode === "local");
+		}
 		setHistory([]);
 		setSelected(null);
 		setIsAIThinking(false);
@@ -47324,7 +47597,7 @@ function App() {
 	}, []);
 	const requestGuardedAction = import_react.useCallback((action) => {
 		setIsDropdownOpen(false);
-		if (gameState.winner || stageFailedByMoveLimit) {
+		if (isGameEnded || stageFailedByMoveLimit) {
 			if (action === "restart") handleRestart();
 			else if (action === "home") handleBackToHome();
 			else if (action === "stages") handleOpenStageList();
@@ -47333,7 +47606,7 @@ function App() {
 		}
 		setPendingConfirmAction(action);
 	}, [
-		gameState.winner,
+		isGameEnded,
 		stageFailedByMoveLimit,
 		handleRestart,
 		handleBackToHome,
@@ -47375,38 +47648,55 @@ function App() {
 			return;
 		}
 		const prev = history[history.length - 1];
+		if (mode === "local") {
+			const nextHistory = history.slice(0, -1);
+			const rebuilt = {};
+			for (const s of [...nextHistory, prev]) {
+				const key = serializeBoardState(s.board, s.turn);
+				if (s.lastMove?.capturedAt) for (const k of Object.keys(rebuilt)) delete rebuilt[k];
+				rebuilt[key] = (rebuilt[key] ?? 0) + 1;
+			}
+			setPositionCounts(rebuilt);
+		}
 		setGameState(prev);
 		setHistory(history.slice(0, -1));
 		setSelected(null);
 	};
 	const handleSelectCell = (coord) => {
-		if (gameState.winner || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline) return;
+		if (isGameEnded || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline) return;
 		if (selected) {
 			const targetMove = legalMovesFromSelected.find((m) => sameCoord(m.to, coord));
 			if (targetMove) {
 				if (mode === "online" && onlineMatch) {
 					const prevState = gameState;
-					const nextState = applyMove(prevState, targetMove);
+					const prevCounts = onlineMatch.board_state?.positionCounts ?? positionCounts;
+					const rawNextState = applyMove(prevState, targetMove);
+					const nextCounts = advancePositionCounts(prevCounts, rawNextState, Boolean(targetMove.capturedAt));
+					const nextState = applyThreefoldRepetitionCheck(rawNextState, nextCounts);
 					setGameState(nextState);
+					setPositionCounts(nextCounts);
 					setSelected(null);
 					setOnlineMoveError(null);
 					setIsSubmittingOnlineMove(true);
-					if (nextState.winner) playWinSound(soundEnabled);
+					if (nextState.winner || nextState.isDraw) playWinSound(soundEnabled);
 					else if (targetMove.capturedAt) playCaptureSound(soundEnabled);
 					else playMoveSound(soundEnabled);
 					submitMove({
 						match: onlineMatch,
 						player: profileRef.current,
-						nextState
+						nextState,
+						nextPositionCounts: nextCounts
 					}).then((res) => {
 						setIsSubmittingOnlineMove(false);
 						if (!res.ok || !res.data) {
 							setGameState(prevState);
+							setPositionCounts(prevCounts);
 							setOnlineMoveError(res.error ?? "ارسال حرکت انجام نشد؛ لطفاً دوباره تلاش کنید.");
 							return;
 						}
 						setOnlineMatch(res.data);
 						setGameState(matchRecordToGameState(res.data));
+						if (res.data.board_state?.positionCounts) setPositionCounts(res.data.board_state.positionCounts);
 						if (res.data.status === "finished") syncOnlineOutcomeToProfile(res.data);
 					});
 					return;
@@ -47439,6 +47729,7 @@ function App() {
 	]);
 	const helperMessage = import_react.useMemo(() => {
 		if (stageFailedByMoveLimit) return "حرکات مجاز این مرحله تمام شد؛ دوباره تلاش کنید.";
+		if (gameState.isDraw) return "بازی با ۳ بار تکرار حرکت مساوی شد و امتیازها تقسیم گردید.";
 		if (gameState.winner) return gameState.winner === "lashkar" ? `بازی به پایان رسید — ${lashkarName} دیوها را محاصره کرد.` : `بازی به پایان رسید — ${divName} پیروز میدان شد.`;
 		if (mode === "online") {
 			if (onlineMoveError) return onlineMoveError;
@@ -47458,6 +47749,7 @@ function App() {
 		return `نوبت ${divName}: یکی از دیوها را انتخاب کنید (${toPersianNumber(totalAvailable)} حرکت مجاز).`;
 	}, [
 		stageFailedByMoveLimit,
+		gameState.isDraw,
 		gameState.winner,
 		gameState.turn,
 		gameState.board,
@@ -47638,14 +47930,19 @@ function App() {
 		}
 	});
 	const onlineSummary = import_react.useMemo(() => {
-		if (mode !== "online" || !onlineMatch || !myOnlineSide || !gameState.winner) return null;
-		const isWinner = gameState.winner === myOnlineSide;
+		if (mode !== "online" || !onlineMatch || !myOnlineSide || !gameState.winner && !gameState.isDraw) return null;
+		const isDraw = Boolean(gameState.isDraw && !gameState.winner);
+		const isWinner = !isDraw && gameState.winner === myOnlineSide;
 		const deltaObj = onlineMatch.rating_delta;
 		let ratingDelta;
 		let myNewRating = profile.rating;
 		const myBcId = getBrainCloudProfileId() ?? profile.id;
 		if (deltaObj) {
-			if (deltaObj.winner_id === myBcId) {
+			if (deltaObj.is_draw) {
+				const amDiv = myOnlineSide === "div";
+				ratingDelta = amDiv ? deltaObj.div_delta : deltaObj.lashkar_delta;
+				myNewRating = (amDiv ? deltaObj.div_rating : deltaObj.lashkar_rating) ?? profile.rating;
+			} else if (deltaObj.winner_id === myBcId) {
 				ratingDelta = deltaObj.winner_delta;
 				myNewRating = deltaObj.winner_rating ?? profile.rating;
 			} else if (deltaObj.loser_id === myBcId) {
@@ -47662,6 +47959,7 @@ function App() {
 			myNewRating,
 			ratingDelta,
 			isWinner,
+			isDraw,
 			wasForfeit: gameState.winReason === "opponent_forfeit"
 		};
 	}, [
@@ -47669,6 +47967,7 @@ function App() {
 		onlineMatch,
 		myOnlineSide,
 		gameState.winner,
+		gameState.isDraw,
 		gameState.winReason,
 		profile.id,
 		profile.rating,
@@ -47946,8 +48245,8 @@ function App() {
 						children: mode === "online" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "flex items-center gap-1.5 font-bold min-w-0",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-								className: `px-2 py-0.5 rounded-md text-[11px] font-extrabold shrink-0 ${gameState.winner ? "bg-stone-200 text-stone-800" : isMyOnlineTurn ? "bg-teal-800 text-white" : "bg-stone-200 text-stone-700"}`,
-								children: gameState.winner ? "پایان" : isMyOnlineTurn ? "نوبت شما" : "نوبت حریف"
+								className: `px-2 py-0.5 rounded-md text-[11px] font-extrabold shrink-0 ${isGameEnded ? "bg-stone-200 text-stone-800" : isMyOnlineTurn ? "bg-teal-800 text-white" : "bg-stone-200 text-stone-700"}`,
+								children: gameState.isDraw ? "مساوی" : gameState.winner ? "پایان" : isMyOnlineTurn ? "نوبت شما" : "نوبت حریف"
 							}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 								className: "inline-flex items-center gap-1 text-stone-800 truncate",
 								children: [myOnlineSide === "lashkar" ? /* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-3.5 h-3.5 text-amber-700 shrink-0" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "w-3.5 h-3.5 text-red-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
@@ -48012,7 +48311,7 @@ function App() {
 							]
 						})] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
 							className: "flex items-center gap-1.5 font-bold min-w-0",
-							children: gameState.winner ? /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "پایان بازی" }) : gameState.turn === "lashkar" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-3.5 h-3.5 text-amber-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+							children: gameState.isDraw ? /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "مساوی" }) : gameState.winner ? /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "پایان بازی" }) : gameState.turn === "lashkar" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-3.5 h-3.5 text-amber-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 								className: "text-amber-900 truncate",
 								children: [
 									"لشکر (",
@@ -48079,7 +48378,7 @@ function App() {
 									children: "وضعیت نوبت"
 								}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 									className: "mt-0.5 font-extrabold text-sm truncate",
-									children: gameState.winner ? "مسابقه پایان یافت" : isMyOnlineTurn ? "نوبت شماست" : "نوبت حریف"
+									children: gameState.isDraw ? "مسابقه مساوی شد" : gameState.winner ? "مسابقه پایان یافت" : isMyOnlineTurn ? "نوبت شماست" : "نوبت حریف"
 								})]
 							}),
 							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -48236,7 +48535,7 @@ function App() {
 									children: "نوبت فعلی"
 								}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 									className: "mt-0.5 flex items-center gap-1.5 font-bold text-sm text-stone-900 min-w-0",
-									children: gameState.winner ? /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "پایان بازی" }) : gameState.turn === "lashkar" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-4 h-4 text-amber-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+									children: gameState.isDraw ? /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "مساوی" }) : gameState.winner ? /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "پایان بازی" }) : gameState.turn === "lashkar" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Shield, { className: "w-4 h-4 text-amber-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
 										className: "text-amber-900 truncate",
 										children: ["لشکر · ", lashkarName]
 									})] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Flame, { className: "w-4 h-4 text-red-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
@@ -48321,32 +48620,49 @@ function App() {
 									selected,
 									legalMovesFromSelected,
 									lastMove: gameState.lastMove,
-									disabled: Boolean(gameState.winner) || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline,
+									disabled: isGameEnded || stageFailedByMoveLimit || isAITurn || isBoardLockedForOnline,
 									isStageMode: mode === "stages",
 									onSelectCell: handleSelectCell
 								}),
+								(mode === "local" || mode === "online") && !isGameEnded && showTwoPlayerDrawNotice && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "mt-1.5 w-full max-w-[520px] rounded-xl bg-amber-50/95 border border-amber-300/80 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-amber-950 leading-5",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "قانون بازی دونفره: ۳ بار تکرار وضعیت و حرکت دو بازیکن باعث پایان بازی با نتیجه مساوی و تقسیم امتیازها می‌شود." }), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+										type: "button",
+										onClick: () => setShowTwoPlayerDrawNotice(false),
+										"aria-label": "بستن اعلان",
+										className: "p-1 rounded-lg text-amber-800 hover:bg-amber-200/60 shrink-0 cursor-pointer",
+										children: /* @__PURE__ */ import_jsx_runtime.jsx(X, { className: "w-3.5 h-3.5" })
+									})]
+								}),
 								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "mt-1 w-full max-w-[520px] space-y-0.5 text-center px-1 min-w-0",
-									children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-										className: `text-[11px] sm:text-xs font-semibold leading-4 ${mode === "online" && onlineMoveError ? "text-red-800" : "text-stone-800"}`,
-										children: helperMessage
-									}), mode === "stages" && activeStage && showStageHint ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-										className: "rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1 text-[11px] sm:text-xs text-amber-950 leading-4 sm:leading-5",
-										children: activeStage.hint
-									}) : lastMoveSummary && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-										className: "text-[10px] sm:text-[11px] text-teal-900 font-medium leading-4",
-										children: lastMoveSummary
-									})]
+									children: [
+										/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: `text-[11px] sm:text-xs font-semibold leading-4 ${mode === "online" && onlineMoveError ? "text-red-800" : "text-stone-800"}`,
+											children: helperMessage
+										}),
+										(mode === "local" || mode === "online") && currentRepetitionCount === 2 && !isGameEnded && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: "rounded-lg bg-amber-100/90 border border-amber-400/70 px-2.5 py-1 text-[10px] sm:text-[11px] font-bold text-amber-950 leading-4",
+											children: "هشدار تکرار حرکت (۲ از ۳): یک بار تکرار دیگر این وضعیت بازی را مساوی می‌کند و امتیازها تقسیم می‌شود."
+										}),
+										mode === "stages" && activeStage && showStageHint ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+											className: "rounded-xl bg-amber-50 border border-amber-300/70 px-3 py-1 text-[11px] sm:text-xs text-amber-950 leading-4 sm:leading-5",
+											children: activeStage.hint
+										}) : lastMoveSummary && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: "text-[10px] sm:text-[11px] text-teal-900 font-medium leading-4",
+											children: lastMoveSummary
+										})
+									]
 								}),
 								mode === "online" ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "mt-2 w-full max-w-[520px] grid grid-cols-2 gap-2 shrink-0",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 										type: "button",
-										onClick: () => gameState.winner ? handleOpenOnlinePlay() : requestGuardedAction("menu"),
+										onClick: () => isGameEnded ? handleOpenOnlinePlay() : requestGuardedAction("menu"),
 										className: "inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-1.5 rounded-xl border border-stone-900/15 bg-[#FAF6EE]/95 hover:bg-stone-200/60 active:scale-[0.98] text-xs font-semibold text-stone-800 transition-all cursor-pointer min-w-0",
 										children: [/* @__PURE__ */ import_jsx_runtime.jsx(Globe, { className: "w-3.5 h-3.5 text-teal-800 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
 											className: "truncate",
-											children: gameState.winner ? "جستجوی حریف جدید" : "انصراف و خروج"
+											children: isGameEnded ? "جستجوی حریف جدید" : "انصراف و خروج"
 										})]
 									}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 										type: "button",

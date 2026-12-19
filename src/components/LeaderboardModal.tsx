@@ -744,10 +744,12 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                                 {rec.side === 'lashkar' ? 'لشکر' : 'دیو'} ·{' '}
                                 {rec.mode === 'ai'
                                   ? `هوش مصنوعی (${DIFFICULTY_LABELS[rec.difficulty ?? 'medium']})`
+                                  : rec.isDraw
+                                  ? 'دونفره (مساوی)'
                                   : 'دونفره'}
                               </span>
                               <span className="tabular-nums text-amber-800 font-semibold">
-                                {formatScore(score)} امتیاز
+                                {formatScore(score)} امتیاز{rec.isDraw ? ' (سهم مساوی)' : ''}
                               </span>
                             </div>
                           </div>

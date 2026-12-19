@@ -102,7 +102,9 @@ jobs:
           echo "Verified dist bundle embeds version ${APP_VERSION_NAME}"
 
       - name: Sync Capacitor Android assets
-        run: npx cap sync android
+        run: |
+          rm -rf android/app/src/main/assets/public
+          npx cap sync android
 
       - name: Build Android APK with Gradle
         working-directory: android
@@ -117,9 +119,26 @@ jobs:
             echo "ERROR: app/debug-signing.b64 not found!" >&2
             exit 1
           fi
-          ./gradlew assembleRelease --no-daemon --stacktrace \
-            -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
-            -PAPP_VERSION_NAME="${APP_VERSION_NAME}"
+
+          run_gradle() {
+            ./gradlew assembleRelease --no-daemon --stacktrace \
+              -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+              -PAPP_VERSION_NAME="${APP_VERSION_NAME}" 2>&1 | tee /tmp/gradle-build.log
+            return ${PIPESTATUS[0]}
+          }
+
+          if ! run_gradle; then
+            echo "First Gradle build attempt failed; retrying once in case of transient network/download error..."
+            sleep 5
+            if ! run_gradle; then
+              echo "=== GRADLE FAILURE SUMMARY ===" >&2
+              grep -n -C 8 -E "FAILURE:|What went wrong:|Execution failed for task|Exception|Caused by:" /tmp/gradle-build.log | tail -n 120 >&2 || true
+              echo "=== LAST 80 LOG LINES ===" >&2
+              tail -n 80 /tmp/gradle-build.log >&2 || true
+              exit 1
+            fi
+          fi
+
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "${APK_PATH}" ]; then
             echo "ERROR: ${APK_PATH} was not generated!" >&2
@@ -134,7 +153,7 @@ jobs:
           "${BT_DIR}/apksigner" verify --verbose --print-certs --min-sdk-version 23 "${APK_PATH}"
           "${BT_DIR}/aapt" dump badging "${APK_PATH}" > /tmp/apk-badging.txt
           head -n 20 /tmp/apk-badging.txt
-          rm -f /tmp/apk-badging.txt
+          rm -f /tmp/apk-badging.txt /tmp/gradle-build.log
 
       - name: Prepare downloadable APK file
         run: |
