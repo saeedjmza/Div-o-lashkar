@@ -11,12 +11,39 @@ export const NETWORK_TIMEOUT_MS = 12000;
 
 const WRAPPER_NAME = 'DivOLashkar';
 
+function normalizeBrainCloudServerUrl(rawValue: string | undefined): string {
+  const cleaned = (rawValue ?? '').trim().replace(/^["']|["']$/g, '');
+  if (!cleaned) return DEFAULT_SERVER_URL;
+
+  try {
+    const parsed = new URL(cleaned);
+    // Unwrap redirect links (e.g. https://www.google.com/url?sa=E&q=https%3A%2F%2F...)
+    if (
+      (parsed.hostname === 'www.google.com' || parsed.hostname === 'google.com') &&
+      parsed.pathname === '/url'
+    ) {
+      const target = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+      if (target) {
+        return normalizeBrainCloudServerUrl(target);
+      }
+      return DEFAULT_SERVER_URL;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return DEFAULT_SERVER_URL;
+    }
+    return cleaned;
+  } catch {
+    return DEFAULT_SERVER_URL;
+  }
+}
+
 const appId = (import.meta.env.VITE_BRAINCLOUD_APP_ID as string | undefined)?.trim() ?? '';
 const appSecret = (import.meta.env.VITE_BRAINCLOUD_APP_SECRET as string | undefined)?.trim() ?? '';
 const appVersion =
   (import.meta.env.VITE_BRAINCLOUD_APP_VERSION as string | undefined)?.trim() || DEFAULT_APP_VERSION;
-const serverUrl =
-  (import.meta.env.VITE_BRAINCLOUD_SERVER_URL as string | undefined)?.trim() || DEFAULT_SERVER_URL;
+const serverUrl = normalizeBrainCloudServerUrl(
+  import.meta.env.VITE_BRAINCLOUD_SERVER_URL as string | undefined
+);
 
 export interface BrainCloudResponse<T = any> {
   status: number;

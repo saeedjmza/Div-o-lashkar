@@ -87,7 +87,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "788b55760aca43edbde8f7c5e947f648"
   }, {
     "url": "index.html",
-    "revision": "83fab8c0fa54c06d2132f09d11282fcf"
+    "revision": "002826104a5fc28b3ef6cb2140ce937f"
   }, {
     "url": "icon.svg",
     "revision": "4240cf878422535ae351d644627a1f1f"
@@ -239,10 +239,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/vazirmatn-arabic-400-normal-C4W5XURk.woff",
     "revision": null
   }, {
-    "url": "assets/index-D5TfpAHi.css",
+    "url": "assets/index-sdYCJ1ai.js",
     "revision": null
   }, {
-    "url": "assets/index-BbOyKMiI.js",
+    "url": "assets/index-D5TfpAHi.css",
     "revision": null
   }, {
     "url": "assets/amiri-latin-ext-700-normal-Ck-lxu84.woff",
