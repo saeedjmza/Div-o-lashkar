@@ -19,7 +19,9 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
+import { toPersianNumber } from '../game/engine';
 import { AIDifficulty, GameMode, PlayerSide } from '../game/types';
+import { getBuildVersion } from '../services/appUpdater';
 import { PlayerProfile, deriveSyncStatus } from '../services/authProfile';
 import { AvatarBadge } from './AvatarBadge';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -50,6 +52,8 @@ interface SetupWizardProps {
   onOpenAboutZavareh: () => void;
   onOpenLeaderboard: () => void;
   onOpenStages: () => void;
+  hasUpdateAvailable?: boolean;
+  onCheckUpdates?: () => void;
   onStartGame: () => void;
 }
 
@@ -101,6 +105,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   onOpenAboutZavareh,
   onOpenLeaderboard,
   onOpenStages,
+  hasUpdateAvailable = false,
+  onCheckUpdates,
   onStartGame,
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
@@ -257,6 +263,26 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               </div>
 
               <PWAInstallButton variant="splash" />
+
+              {onCheckUpdates && (
+                <button
+                  type="button"
+                  onClick={onCheckUpdates}
+                  className="w-full pt-0.5 inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-stone-600 hover:text-teal-900 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3 shrink-0" />
+                  <span>
+                    بررسی به‌روزرسانی · نسخه{' '}
+                    {getBuildVersion().replace(/\d/g, (d) => toPersianNumber(Number(d)))}
+                  </span>
+                  {hasUpdateAvailable && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-amber-600 shrink-0"
+                      aria-label="نسخه جدید موجود است"
+                    />
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -475,7 +501,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   نقش خود را در بازی آنلاین انتخاب کنید
                 </h2>
                 <p className="mt-0.5 text-xs sm:text-sm text-stone-600 leading-5">
-                  نقش انتخابی شما در سرور ثبت می‌شود و حریف به‌صورت تصادفی از نقش مقابل انتخاب خواهد شد. بازی همیشه با نوبت «لشکر» آغاز می‌شود.
+                  نقش خود را انتخاب کنید؛ حریف به‌صورت تصادفی از نقش مقابل انتخاب می‌شود. بازی همیشه با نوبت «لشکر» آغاز می‌شود.
                 </p>
               </div>
 

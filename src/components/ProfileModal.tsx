@@ -1,24 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertCircle,
-  CheckCircle2,
-  Cloud,
-  CloudOff,
   LogOut,
   RefreshCw,
   Save,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { PROFILE_AVATARS, getAvatarById } from '../game/avatars';
 import { toPersianNumber } from '../game/engine';
 import { formatScore } from '../game/records';
 import type { RecordsStore } from '../game/types';
-import {
-  PlayerProfile,
-  SyncStatus,
-  deriveSyncStatus,
-} from '../services/authProfile';
+import { getBuildVersion } from '../services/appUpdater';
+import { PlayerProfile } from '../services/authProfile';
 import { AvatarBadge } from './AvatarBadge';
 
 interface ProfileModalProps {
@@ -31,46 +23,12 @@ interface ProfileModalProps {
     text: string;
     suggestions?: string[];
   } | null;
+  hasUpdateAvailable?: boolean;
+  onCheckUpdates?: () => void;
   onClose: () => void;
   onSaveProfile: (username: string, avatarId: string) => Promise<void>;
   onSwitchAccount: () => void;
 }
-
-const SYNC_STATUS_META: Record<
-  SyncStatus,
-  { label: string; toneClass: string; Icon: React.ComponentType<{ className?: string }> }
-> = {
-  synced: {
-    label: 'متصل و همگام',
-    toneClass: 'text-emerald-200',
-    Icon: CheckCircle2,
-  },
-  syncing: {
-    label: 'در حال همگام‌سازی...',
-    toneClass: 'text-amber-200',
-    Icon: RefreshCw,
-  },
-  idle: {
-    label: 'در صف همگام‌سازی خودکار...',
-    toneClass: 'text-teal-200',
-    Icon: Cloud,
-  },
-  offline: {
-    label: 'آفلاین · ذخیره محلی',
-    toneClass: 'text-amber-200',
-    Icon: CloudOff,
-  },
-  unconfigured: {
-    label: 'حالت آفلاین (بدون سرور)',
-    toneClass: 'text-stone-300',
-    Icon: WifiOff,
-  },
-  error: {
-    label: 'ذخیره محلی · خطای همگام‌سازی',
-    toneClass: 'text-red-200',
-    Icon: AlertCircle,
-  },
-};
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   isOpen,
@@ -78,6 +36,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   records,
   isSyncing,
   feedback,
+  hasUpdateAvailable = false,
+  onCheckUpdates,
   onClose,
   onSaveProfile,
   onSwitchAccount,
@@ -96,9 +56,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   if (!isOpen) return null;
 
-  const syncStatus = deriveSyncStatus(profile, isSyncing);
-  const statusMeta = SYNC_STATUS_META[syncStatus];
-  const StatusIcon = statusMeta.Icon;
   const activeAvatar = getAvatarById(selectedAvatarId);
   const localStagesSolved = Object.keys(records.stageBest).length;
   const displayedPuzzlesSolved = Math.max(profile.puzzlesSolved, localStagesSolved);
@@ -114,7 +71,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-stone-950/60 backdrop-blur-[2px] sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="پروفایل و حساب آنلاین"
+      aria-label="پروفایل بازیکن"
       onClick={onClose}
     >
       <div
@@ -138,20 +95,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <h2 className="font-display-fa text-lg sm:text-xl font-bold text-amber-50 truncate">
                   {profile.username ? profile.username : 'بازیکن مهمان'}
                 </h2>
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs">
-                  <span className={`inline-flex items-center gap-1 font-medium ${statusMeta.toneClass}`}>
-                    <StatusIcon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        syncStatus === 'syncing' ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>{statusMeta.label}</span>
-                  </span>
-                  <span className="text-white/35" aria-hidden="true">·</span>
-                  <span className="text-amber-100/75 font-mono text-[10px] sm:text-[11px]" dir="ltr">
-                    ID: {profile.id.slice(0, 8)}
-                  </span>
-                </div>
+                <p className="mt-0.5 text-[11px] sm:text-xs text-amber-100/75">
+                  پروفایل بازیکن
+                </p>
               </div>
             </div>
 
@@ -299,26 +245,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           </form>
 
-          {/* Automatic Sync Notice & Switch Account Action */}
-          <div className="pt-2 border-t border-stone-900/10 space-y-2.5">
-            <div className="rounded-xl bg-[#F5EFE4] border border-stone-900/10 px-3.5 py-2.5 flex items-center gap-2 text-xs text-stone-700">
-              {syncStatus === 'syncing' ? (
-                <RefreshCw className="w-4 h-4 text-teal-800 animate-spin shrink-0" />
-              ) : syncStatus === 'synced' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-              ) : syncStatus === 'offline' || syncStatus === 'unconfigured' ? (
-                <CloudOff className="w-4 h-4 text-amber-800 shrink-0" />
-              ) : (
-                <Cloud className="w-4 h-4 text-teal-800 shrink-0" />
-              )}
-              <span className="leading-5">
-                {syncStatus === 'syncing'
-                  ? 'امتیازات و رکوردهای محلی شما به‌صورت خودکار در حال همگام‌سازی با سرور هستند...'
-                  : syncStatus === 'offline'
-                  ? 'در حال حاضر آفلاین هستید؛ به محض اتصال اینترنت، امتیازات محلی به‌صورت خودکار همگام‌سازی می‌شوند.'
-                  : 'همگام‌سازی امتیازات و رکوردهای محلی (مرحله‌ای، تک‌نفره و آنلاین) به‌صورت خودکار انجام می‌شود.'}
-              </span>
-            </div>
+          {/* Check for Updates & Switch Account Actions */}
+          <div className="pt-2 border-t border-stone-900/10 space-y-2">
+            {onCheckUpdates && (
+              <button
+                type="button"
+                onClick={onCheckUpdates}
+                className="w-full min-h-[42px] inline-flex items-center justify-between gap-2 px-4 py-2 rounded-xl border border-teal-800/25 bg-teal-50/70 hover:bg-teal-100/70 active:scale-[0.98] text-teal-950 font-semibold text-xs transition-all cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <RefreshCw className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                  <span>بررسی به‌روزرسانی</span>
+                  {hasUpdateAvailable && (
+                    <span className="w-2 h-2 rounded-full bg-amber-600 shrink-0" aria-label="نسخه جدید موجود است" />
+                  )}
+                </span>
+                <span className="text-[11px] text-teal-800/85 tabular-nums">
+                  نسخه {getBuildVersion().replace(/\d/g, (d) => toPersianNumber(Number(d)))}
+                </span>
+              </button>
+            )}
 
             {!confirmReset ? (
               <button

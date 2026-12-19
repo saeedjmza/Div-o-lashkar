@@ -10,6 +10,7 @@ import {
   Layers,
   Lightbulb,
   Menu,
+  RefreshCw,
   RotateCcw,
   Shield,
   Trophy,
@@ -31,7 +32,9 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { RulesPanel } from './components/RulesPanel';
 import { SetupStep, SetupWizard } from './components/SetupWizard';
 import { StageSelectView } from './components/StageSelectView';
+import { UpdateModal } from './components/UpdateModal';
 import { ZavarehBackdrop } from './components/ZavarehBackdrop';
+import { UpdateCheckResult, checkForAppUpdate } from './services/appUpdater';
 import {
   applyMove,
   chooseAIMove,
@@ -189,6 +192,12 @@ export default function App() {
   const [isSubmittingOnlineMove, setIsSubmittingOnlineMove] = useState<boolean>(false);
   const [onlineMoveError, setOnlineMoveError] = useState<string | null>(null);
 
+  // In-app update checker state
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const hasUpdateAvailable = updateResult?.status === 'update-available';
+
   const dropdownRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<PlayerProfile>(profile);
   const recordsRef = useRef<RecordsStore>(records);
@@ -260,6 +269,13 @@ export default function App() {
         (currentProfile.pendingSync || !currentProfile.lastSyncedAt || hasLocalData)
       ) {
         void silentBackgroundSync(currentProfile, currentRecords);
+      }
+      if (isNetworkOnline()) {
+        void checkForAppUpdate({ silent: true }).then((res) => {
+          if (res.status === 'update-available') {
+            setUpdateResult(res);
+          }
+        });
       }
     }, 800);
 
@@ -755,7 +771,7 @@ export default function App() {
         setOnlineLobbyPhase('offline');
         setOnlineLobbyError(
           !isBrainCloudConfigured()
-            ? 'تنظیمات اتصال به سرور brainCloud در این نسخه وارد نشده است؛ حالت‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت ۱۰۰٪ آفلاین در دسترس هستند.'
+            ? 'بخش آنلاین در حال حاضر در دسترس نیست؛ حالت‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت آفلاین فعال هستند.'
             : 'اتصال اینترنت برقرار نیست؛ لطفاً اینترنت دستگاه خود را بررسی کرده و دوباره تلاش کنید.'
         );
         return;
@@ -865,7 +881,7 @@ export default function App() {
         setOnlineLobbyPhase('offline');
         setOnlineLobbyError(
           !isBrainCloudConfigured()
-            ? 'تنظیمات اتصال به سرور brainCloud در این نسخه وارد نشده است؛ تمام بخش‌های آفلاین ۱۰۰٪ در دسترس هستند.'
+            ? 'بخش آنلاین در حال حاضر در دسترس نیست؛ تمام بخش‌های آفلاین فعال هستند.'
             : 'اتصال اینترنت برقرار نیست؛ برای بازی آنلاین اینترنت دستگاه را متصل کنید.'
         );
         return;
@@ -1095,7 +1111,7 @@ export default function App() {
             if (!res.ok || !res.data) {
               setGameState(prevState);
               setOnlineMoveError(
-                res.error ?? 'ارسال حرکت به سرور brainCloud انجام نشد؛ لطفاً دوباره تلاش کنید.'
+                res.error ?? 'ارسال حرکت انجام نشد؛ لطفاً دوباره تلاش کنید.'
               );
               return;
             }
@@ -1156,7 +1172,7 @@ export default function App() {
         return onlineMoveError;
       }
       if (isSubmittingOnlineMove) {
-        return 'در حال ارسال حرکت به سرور...';
+        return 'در حال ثبت حرکت...';
       }
       if (!isMyOnlineTurn) {
         const oppName = onlineOpponent?.username || 'حریف';
@@ -1331,6 +1347,29 @@ export default function App() {
     />
   );
 
+  const handleCheckForUpdates = useCallback(async () => {
+    setIsDropdownOpen(false);
+    setIsProfileOpen(false);
+    setIsUpdateModalOpen(true);
+    setIsCheckingUpdate(true);
+    try {
+      const res = await checkForAppUpdate();
+      setUpdateResult(res);
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  }, []);
+
+  const updateModal = (
+    <UpdateModal
+      isOpen={isUpdateModalOpen}
+      isChecking={isCheckingUpdate}
+      result={updateResult}
+      onCheckAgain={() => void handleCheckForUpdates()}
+      onClose={() => setIsUpdateModalOpen(false)}
+    />
+  );
+
   const profileModal = (
     <ProfileModal
       isOpen={isProfileOpen}
@@ -1338,6 +1377,8 @@ export default function App() {
       records={records}
       isSyncing={isProfileSyncing}
       feedback={profileFeedback}
+      hasUpdateAvailable={hasUpdateAvailable}
+      onCheckUpdates={() => void handleCheckForUpdates()}
       onClose={() => setIsProfileOpen(false)}
       onSaveProfile={handleSaveProfile}
       onSwitchAccount={handleSwitchProfileAccount}
@@ -1473,12 +1514,15 @@ export default function App() {
             setLeaderboardState({ open: true, tab: 'stages' })
           }
           onOpenStages={handleOpenStageList}
+          hasUpdateAvailable={hasUpdateAvailable}
+          onCheckUpdates={() => void handleCheckForUpdates()}
           onStartGame={handleStartMatch}
         />
         {infoDialogModal}
         {leaderboardModal}
         {profileModal}
         {onlineMatchmakingModal}
+        {updateModal}
       </>
     );
   }
@@ -1503,6 +1547,7 @@ export default function App() {
         {leaderboardModal}
         {profileModal}
         {onlineMatchmakingModal}
+        {updateModal}
       </>
     );
   }
@@ -1685,6 +1730,21 @@ export default function App() {
                     variant="menu"
                     onTriggered={() => setIsDropdownOpen(false)}
                   />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleCheckForUpdates()}
+                    className="w-full min-h-[44px] px-4 py-2 flex items-center justify-between gap-2.5 text-sm font-medium text-stone-800 hover:bg-stone-900/6 active:bg-stone-900/10 transition-colors cursor-pointer text-right"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <RefreshCw className="w-4 h-4 text-teal-800 shrink-0" />
+                      <span className="truncate">بررسی به‌روزرسانی</span>
+                    </span>
+                    {hasUpdateAvailable && (
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-600 shrink-0" aria-label="نسخه جدید موجود است" />
+                    )}
+                  </button>
 
                   <div className="my-1 border-t border-stone-900/10" />
 
@@ -2220,6 +2280,7 @@ export default function App() {
       {leaderboardModal}
       {profileModal}
       {onlineMatchmakingModal}
+      {updateModal}
 
       <ConfirmActionModal
         isOpen={Boolean(confirmDialogConfig)}

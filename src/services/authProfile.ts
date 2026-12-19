@@ -487,7 +487,7 @@ export async function saveAndSyncPlayerProfile(
       synced: false,
       status: deriveSyncStatus(guestLocal),
       profile: guestLocal,
-      message: 'آواتار پروفایل روی دستگاه ذخیره شد. برای همگام‌سازی آنلاین یک نام کاربری وارد کنید.',
+      message: 'آواتار پروفایل روی دستگاه ذخیره شد.',
     };
   }
 
@@ -506,8 +506,7 @@ export async function saveAndSyncPlayerProfile(
       synced: false,
       status: 'unconfigured',
       profile: localSaved,
-      message:
-        'نام و آواتار روی دستگاه ذخیره شد. متغیرهای brainCloud تنظیم نشده‌اند، بنابراین برنامه به‌صورت ۱۰۰٪ آفلاین کار می‌کند.',
+      message: 'نام و آواتار روی دستگاه ذخیره شد.',
     };
   }
 
@@ -517,8 +516,7 @@ export async function saveAndSyncPlayerProfile(
       synced: false,
       status: 'offline',
       profile: localSaved,
-      message:
-        'اتصال اینترنت برقرار نیست؛ تغییرات و رکوردها روی دستگاه ذخیره شدند و پس از اتصال با brainCloud همگام‌سازی می‌شوند.',
+      message: 'اتصال اینترنت برقرار نیست؛ تغییرات روی دستگاه ذخیره شد.',
     };
   }
 
@@ -530,7 +528,7 @@ export async function saveAndSyncPlayerProfile(
         synced: false,
         status: 'offline',
         profile: localSaved,
-        message: 'اتصال به سرور brainCloud در دسترس نیست؛ اطلاعات روی دستگاه ذخیره شد.',
+        message: 'اطلاعات پروفایل روی دستگاه ذخیره شد.',
       };
     }
 
@@ -628,7 +626,7 @@ export async function saveAndSyncPlayerProfile(
       synced: true,
       status: 'synced',
       profile: syncedProfile,
-      message: 'پروفایل و رکوردهای محلی شما با موفقیت با brainCloud همگام‌سازی شدند.',
+      message: 'تغییرات پروفایل ذخیره شد.',
     };
   } catch (err) {
     return {
@@ -638,7 +636,7 @@ export async function saveAndSyncPlayerProfile(
       profile: localSaved,
       message: mapBrainCloudError(
         err,
-        'ارتباط با سرور brainCloud برقرار نشد؛ پروفایل و رکوردها به‌صورت آفلاین ذخیره ماندند.'
+        'تغییرات پروفایل روی دستگاه ذخیره شد.'
       ),
     };
   }

@@ -222,7 +222,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs text-stone-600">
-                  رتبه‌بندی جهانی بازیکنان آنلاین بر اساس امتیاز Elo در سرویس brainCloud
+                  رتبه‌بندی جهانی بازیکنان آنلاین بر اساس امتیاز Elo
                 </p>
                 <button
                   type="button"
@@ -328,7 +328,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                   }`}
                 >
                   <Globe className="w-3.5 h-3.5 text-teal-800 shrink-0" />
-                  <span>جدول جهانی سرور</span>
+                  <span>جدول جهانی</span>
                 </button>
               </div>
 
@@ -336,7 +336,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs text-stone-600">
-                      برترین بازیکنان ۵۰ معمای محاصره بر اساس مجموع امتیاز مراحل در brainCloud
+                      برترین بازیکنان ۵۰ معمای محاصره بر اساس مجموع امتیاز مراحل
                     </p>
                     <button
                       type="button"
@@ -574,7 +574,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs text-stone-600">
-                      بهترین رکوردهای بازی تک‌نفره (مقابل هوش مصنوعی) بر اساس امتیاز در brainCloud
+                      بهترین رکوردهای بازی تک‌نفره (مقابل هوش مصنوعی) بر اساس امتیاز
                     </p>
                     <button
                       type="button"

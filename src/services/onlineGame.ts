@@ -373,7 +373,7 @@ export async function submitScore(
   if (!isBrainCloudConfigured() || !isNetworkOnline()) {
     return {
       ok: false,
-      error: 'اتصال اینترنت یا تنظیمات brainCloud در دسترس نیست.',
+      error: 'اتصال اینترنت در دسترس نیست.',
     };
   }
 
@@ -410,8 +410,7 @@ async function fetchLeaderboardEntries(
       ok: false,
       entries: [],
       offline: true,
-      error:
-        'تنظیمات brainCloud هنوز وارد نشده است؛ متغیرهای محیطی VITE_BRAINCLOUD_* را در فایل .env.local قرار دهید.',
+      error: 'جدول جهانی در حال حاضر در دسترس نیست.',
     };
   }
 
@@ -897,7 +896,7 @@ export async function findOrCreateMatch(
       ok: false,
       offline: true,
       error:
-        'تنظیمات اتصال به سرور brainCloud در این نسخه وارد نشده است. بخش‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت ۱۰۰٪ آفلاین فعال هستند.',
+        'بخش آنلاین در حال حاضر در دسترس نیست. بخش‌های تک‌نفره، دونفره و ۵۰ مرحله فعال هستند.',
     };
   }
 
@@ -917,7 +916,7 @@ export async function findOrCreateMatch(
       return {
         ok: false,
         offline: true,
-        error: 'اتصال به سرور brainCloud در دسترس نیست.',
+        error: 'اتصال به بخش آنلاین در دسترس نیست.',
       };
     }
 
@@ -1094,7 +1093,7 @@ export function subscribeToMatch(
         ) {
           callbacks.onConnectionState?.('error');
           callbacks.onFatalError?.(
-            mapBrainCloudError(err, 'ساخت یا بررسی اتاق مسابقه در سرور brainCloud با خطا مواجه شد.')
+            mapBrainCloudError(err, 'شروع بازی آنلاین با خطا مواجه شد؛ دوباره تلاش کنید.')
           );
           disposed = true;
         } else {
@@ -1287,7 +1286,7 @@ export async function submitMove(params: {
     return {
       ok: false,
       offline: !isNetworkOnline(),
-      error: mapBrainCloudError(err, 'ارسال حرکت به سرور brainCloud انجام نشد؛ دوباره تلاش کنید.'),
+      error: mapBrainCloudError(err, 'ارسال حرکت انجام نشد؛ دوباره تلاش کنید.'),
     };
   }
 }

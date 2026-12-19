@@ -1,0 +1,418 @@
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+
+export interface AppInfo {
+  packageName: string;
+  versionName: string;
+  versionCode: number;
+  canRequestInstallPackages: boolean;
+}
+
+export interface DownloadProgressEvent {
+  status: 'downloading' | 'installing' | 'cancelled' | 'error';
+  progress: number;
+  receivedBytes: number;
+  totalBytes: number;
+}
+
+interface AppUpdaterNativePlugin {
+  getAppInfo(): Promise<AppInfo>;
+  canRequestPackageInstalls(): Promise<{ allowed: boolean }>;
+  openInstallSettings(): Promise<{ opened: boolean }>;
+  cancelDownload(): Promise<{ cancelled: boolean }>;
+  downloadAndInstall(options: {
+    url: string;
+    fileName: string;
+  }): Promise<{ status: 'installing' | 'permission-required' | 'cancelled'; bytes?: number }>;
+  addListener(
+    eventName: 'downloadProgress',
+    listenerFunc: (event: DownloadProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const AppUpdaterNative = registerPlugin<AppUpdaterNativePlugin>('AppUpdater');
+
+export interface UpdateReleaseInfo {
+  version: string;
+  tagName: string;
+  title: string;
+  notes: string;
+  publishedAt?: string;
+  htmlUrl: string;
+  apkUrl?: string;
+  apkName?: string;
+  apkSizeBytes?: number;
+}
+
+export type UpdateCheckResult =
+  | {
+      status: 'update-available';
+      channel: 'android-apk' | 'pwa';
+      currentVersion: string;
+      release?: UpdateReleaseInfo;
+    }
+  | {
+      status: 'up-to-date';
+      currentVersion: string;
+      release?: UpdateReleaseInfo;
+      message?: string;
+    }
+  | {
+      status: 'offline';
+      currentVersion: string;
+      message: string;
+    }
+  | {
+      status: 'unconfigured';
+      currentVersion: string;
+      message: string;
+    }
+  | {
+      status: 'error';
+      currentVersion: string;
+      message: string;
+      releasesUrl?: string;
+    };
+
+const SESSION_CHECK_KEY = 'div_lashkar_update_checked_v1';
+
+export function isNativeAndroidApp(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+export function getBuildVersion(): string {
+  const value = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
+  return value || '1.1.0';
+}
+
+export function getBuildVersionCode(): number {
+  const value = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 2;
+  return Number.isFinite(value) ? value : 2;
+}
+
+export function getConfiguredGithubRepo(): string {
+  const raw = typeof __GITHUB_REPO__ === 'string' ? __GITHUB_REPO__.trim() : '';
+  if (!raw) return '';
+  // Accept either "owner/repo" or "https://github.com/owner/repo"
+  const match = raw.match(/(?:github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/)?$/);
+  return match ? match[1] : '';
+}
+
+export async function getCurrentAppVersion(): Promise<{
+  versionName: string;
+  versionCode: number;
+  canRequestInstallPackages: boolean;
+}> {
+  if (isNativeAndroidApp()) {
+    try {
+      const info = await AppUpdaterNative.getAppInfo();
+      return {
+        versionName: info.versionName || getBuildVersion(),
+        versionCode: Number(info.versionCode) || getBuildVersionCode(),
+        canRequestInstallPackages: Boolean(info.canRequestInstallPackages),
+      };
+    } catch {
+      // Fallback to build-time version if plugin info fails
+    }
+  }
+  return {
+    versionName: getBuildVersion(),
+    versionCode: getBuildVersionCode(),
+    canRequestInstallPackages: true,
+  };
+}
+
+/**
+ * Normalizes tags such as "v1.1.13" or "v1.1.13-r1-1760000" into numeric parts [1, 1, 13].
+ */
+function parseVersionParts(version: string): number[] {
+  const cleaned = version.trim().replace(/^v/i, '').split('-')[0];
+  return cleaned
+    .split('.')
+    .map((part) => {
+      const n = Number.parseInt(part.replace(/[^\d]/g, ''), 10);
+      return Number.isFinite(n) ? n : 0;
+    });
+}
+
+export function isVersionNewer(candidate: string, current: string): boolean {
+  const a = parseVersionParts(candidate);
+  const b = parseVersionParts(current);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
+  }
+  return false;
+}
+
+export function formatBytesToMB(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} مگابایت`;
+}
+
+async function fetchLatestGithubRelease(repo: string): Promise<UpdateReleaseInfo> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+      },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+
+    if (res.status === 404) {
+      throw new Error('RELEASE_NOT_FOUND');
+    }
+    if (res.status === 403 || res.status === 429) {
+      throw new Error('RATE_LIMITED');
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP_${res.status}`);
+    }
+
+    const data = (await res.json()) as {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      published_at?: string;
+      html_url?: string;
+      assets?: Array<{
+        name?: string;
+        browser_download_url?: string;
+        size?: number;
+      }>;
+    };
+
+    const tagName = (data.tag_name || '').trim();
+    const version = tagName.replace(/^v/i, '').split('-')[0].trim() || tagName;
+    const apkAsset = (data.assets || []).find((a) =>
+      typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+    );
+
+    return {
+      version,
+      tagName,
+      title: (data.name || tagName || version).trim(),
+      notes: (data.body || '').trim(),
+      publishedAt: data.published_at,
+      htmlUrl: data.html_url || `https://github.com/${repo}/releases`,
+      apkUrl: apkAsset?.browser_download_url,
+      apkName: apkAsset?.name,
+      apkSizeBytes: apkAsset?.size,
+    };
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+async function checkServiceWorkerUpdate(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return false;
+  }
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration) return false;
+    if (registration.waiting) return true;
+
+    await registration.update();
+    if (registration.waiting) return true;
+
+    const installing = registration.installing;
+    if (!installing) return false;
+
+    return await new Promise<boolean>((resolve) => {
+      const timer = window.setTimeout(() => resolve(false), 4000);
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+          window.clearTimeout(timer);
+          resolve(true);
+        } else if (installing.state === 'redundant' || installing.state === 'activated') {
+          window.clearTimeout(timer);
+          resolve(false);
+        }
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function applyWebUpdate(): Promise<void> {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const registration = await navigator.serviceWorker.getRegistration();
+      if (registration?.waiting) {
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 1500);
+          navigator.serviceWorker.addEventListener(
+            'controllerchange',
+            () => {
+              window.clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      }
+    } catch {
+      // Fallback to simple reload below
+    }
+  }
+  window.location.reload();
+}
+
+export async function checkForAppUpdate(options?: {
+  silent?: boolean;
+}): Promise<UpdateCheckResult> {
+  const { versionName: currentVersion } = await getCurrentAppVersion();
+
+  if (options?.silent) {
+    try {
+      if (window.sessionStorage.getItem(SESSION_CHECK_KEY) === '1') {
+        return { status: 'up-to-date', currentVersion };
+      }
+      window.sessionStorage.setItem(SESSION_CHECK_KEY, '1');
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      status: 'offline',
+      currentVersion,
+      message: 'اتصال اینترنت برقرار نیست. برای بررسی نسخه جدید به اینترنت متصل شوید.',
+    };
+  }
+
+  const repo = getConfiguredGithubRepo();
+  const releasesUrl = repo ? `https://github.com/${repo}/releases` : undefined;
+
+  // 1. Web/PWA first check if a new service worker bundle is waiting
+  if (!isNativeAndroidApp()) {
+    const hasSWUpdate = await checkServiceWorkerUpdate();
+    if (hasSWUpdate) {
+      return {
+        status: 'update-available',
+        channel: 'pwa',
+        currentVersion,
+      };
+    }
+  }
+
+  // 2. Check GitHub Releases (always used on Android APK, optional on Web when VITE_GITHUB_REPO is set)
+  if (!repo) {
+    if (isNativeAndroidApp()) {
+      return {
+        status: 'unconfigured',
+        currentVersion,
+        message:
+          'آدرس مخزن گیتهاب برای بررسی خودکار آپدیت در این بیلد تنظیم نشده است. با ساخت نسخه جدید از طریق GitHub Actions این اطلاعات به‌صورت خودکار ثبت می‌شود.',
+      };
+    }
+    return {
+      status: 'up-to-date',
+      currentVersion,
+      message: import.meta.env.DEV
+        ? 'در حالت پیش‌نمایش توسعه، برنامه همیشه آخرین نسخه فعلی را نمایش می‌دهد.'
+        : 'شما از آخرین نسخه تحت وب «دیو و لشکر» استفاده می‌کنید.',
+    };
+  }
+
+  try {
+    const release = await fetchLatestGithubRelease(repo);
+    const newer = isVersionNewer(release.version, currentVersion);
+
+    if (newer && (!isNativeAndroidApp() || release.apkUrl)) {
+      return {
+        status: 'update-available',
+        channel: isNativeAndroidApp() ? 'android-apk' : 'pwa',
+        currentVersion,
+        release,
+      };
+    }
+
+    return {
+      status: 'up-to-date',
+      currentVersion,
+      release,
+      message: 'نسخه نصب‌شده شما کاملاً به‌روز است.',
+    };
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : '';
+    if (raw === 'RELEASE_NOT_FOUND') {
+      return {
+        status: 'up-to-date',
+        currentVersion,
+        message: 'هنوز نسخه جدیدتری در بخش Releases گیتهاب منتشر نشده است.',
+      };
+    }
+    if (raw === 'RATE_LIMITED') {
+      return {
+        status: 'error',
+        currentVersion,
+        releasesUrl,
+        message: 'محدودیت موقت درخواست به گیتهاب؛ لطفاً چند دقیقه دیگر دوباره بررسی کنید.',
+      };
+    }
+    return {
+      status: 'error',
+      currentVersion,
+      releasesUrl,
+      message: 'بررسی نسخه جدید انجام نشد. اتصال اینترنت را بررسی کرده و دوباره تلاش کنید.',
+    };
+  }
+}
+
+export async function canInstallUnknownApps(): Promise<boolean> {
+  if (!isNativeAndroidApp()) return true;
+  try {
+    const res = await AppUpdaterNative.canRequestPackageInstalls();
+    return Boolean(res.allowed);
+  } catch {
+    return false;
+  }
+}
+
+export async function openInstallPermissionSettings(): Promise<void> {
+  if (!isNativeAndroidApp()) return;
+  await AppUpdaterNative.openInstallSettings();
+}
+
+export async function cancelAndroidUpdateDownload(): Promise<void> {
+  if (!isNativeAndroidApp()) return;
+  try {
+    await AppUpdaterNative.cancelDownload();
+  } catch {
+    // Ignore cancel errors
+  }
+}
+
+export async function downloadAndInstallAndroidUpdate(
+  release: UpdateReleaseInfo,
+  onProgress: (event: DownloadProgressEvent) => void
+): Promise<'installing' | 'permission-required' | 'cancelled'> {
+  if (!release.apkUrl) {
+    throw new Error('فایل APK در این نسخه یافت نشد.');
+  }
+
+  const listener = await AppUpdaterNative.addListener('downloadProgress', (event) => {
+    onProgress(event);
+  });
+
+  try {
+    const result = await AppUpdaterNative.downloadAndInstall({
+      url: release.apkUrl,
+      fileName: release.apkName || `div-o-lashkar-v${release.version}.apk`,
+    });
+    return result.status;
+  } finally {
+    await listener.remove();
+  }
+}

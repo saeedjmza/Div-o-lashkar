@@ -156,7 +156,7 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
                   بازی آنلاین (حریف تصادفی)
                 </h2>
                 <p className="text-[11px] sm:text-xs text-amber-100/80 truncate">
-                  رقابت نوبتی روی تخته ۵×۵ · سرویس brainCloud
+                  رقابت نوبتی روی تخته ۵×۵
                 </p>
               </div>
             </div>
@@ -197,7 +197,7 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
                 <p className="text-sm font-bold text-stone-900">اتصال آنلاین در دسترس نیست</p>
                 <p className="text-xs leading-5 text-stone-700">
                   {errorMessage ||
-                    'در حال حاضر به اینترنت یا سرور متصل نیستید. بخش‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت ۱۰۰٪ آفلاین فعال هستند.'}
+                    'در حال حاضر اتصال اینترنت برقرار نیست. بخش‌های تک‌نفره، دونفره و ۵۰ مرحله به‌صورت آفلاین فعال هستند.'}
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2 pt-1">
@@ -224,7 +224,7 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
           {phase === 'select-role' && (
             <div className="space-y-3">
               <p className="text-xs sm:text-sm leading-6 text-stone-700">
-                نقش خود را برای بازی جدید انتخاب کنید تا در سرور ثبت شود و حریف به‌صورت تصادفی از نقش مقابل انتخاب گردد:
+                نقش خود را برای بازی جدید انتخاب کنید تا حریف به‌صورت تصادفی از نقش مقابل انتخاب شود:
               </p>
 
               {renderRolePicker()}
@@ -305,8 +305,8 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
                 </h3>
                 <p className="text-xs sm:text-sm text-stone-600 leading-5">
                   {phase === 'searching'
-                    ? 'در حال ثبت نقش شما در سرور و بررسی صف حریف‌یابی...'
-                    : `نقش شما در سرور ثبت شد؛ به محض پیدا شدن یک حریف تصادفی با نقش «${
+                    ? 'در حال یافتن حریف...'
+                    : `به محض پیدا شدن حریف با نقش «${
                         (assignedSide ?? selectedSide) === 'lashkar' ? 'دیو' : 'لشکر'
                       }»، مسابقه آغاز می‌شود.`}
                 </p>
@@ -353,7 +353,7 @@ export const OnlineMatchmakingModal: React.FC<OnlineMatchmakingModalProps> = ({
               <div className="space-y-1">
                 <p className="text-sm font-bold text-red-950">خطا در حریف‌یابی آنلاین</p>
                 <p className="text-xs leading-5 text-red-900">
-                  {errorMessage || 'ارتباط با سرور با مشکل مواجه شد.'}
+                  {errorMessage || 'اتصال برقرار نشد؛ لطفاً دوباره تلاش کنید.'}
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2 pt-1">

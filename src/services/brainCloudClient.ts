@@ -93,7 +93,7 @@ export function isNetworkOnline(): boolean {
 export async function withNetworkTimeout<T>(
   promise: Promise<T>,
   timeoutMs = NETWORK_TIMEOUT_MS,
-  timeoutMessage = 'پاسخ از سرور brainCloud دریافت نشد؛ لطفاً اتصال اینترنت خود را بررسی کرده و دوباره تلاش کنید.'
+  timeoutMessage = 'پاسخی دریافت نشد؛ لطفاً اتصال اینترنت خود را بررسی کرده و دوباره تلاش کنید.'
 ): Promise<T> {
   let timerId: number | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -169,7 +169,7 @@ export async function callBrainCloud<T = any>(
         } else {
           reject(
             new BrainCloudApiError(
-              result?.status_message || 'درخواست به سرور brainCloud با خطا مواجه شد.',
+              result?.status_message || 'ارتباط با سرویس آنلاین برقرار نشد.',
               result?.status ?? 0,
               result?.reason_code
             )
@@ -225,7 +225,7 @@ export async function callAuthenticatedBrainCloud<T = any>(
   if (!wrapper) {
     throw new BrainCloudApiError(
       !isBrainCloudConfigured()
-        ? 'تنظیمات اتصال به سرور brainCloud وارد نشده است.'
+        ? 'بخش آنلاین در حال حاضر در دسترس نیست.'
         : 'اتصال اینترنت برقرار نیست.',
       0
     );
@@ -277,8 +277,8 @@ export function mapBrainCloudError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : '';
   const lower = raw.toLowerCase();
 
-  if (status === 408 || lower.includes('timeout') || lower.includes('پاسخ از سرور دریافت نشد')) {
-    return 'پاسخ از سرور brainCloud دریافت نشد؛ احتمالاً اینترنت کند یا قطع است. لطفاً دوباره تلاش کنید.';
+  if (status === 408 || lower.includes('timeout') || lower.includes('پاسخ از سرور دریافت نشد') || lower.includes('پاسخی دریافت نشد')) {
+    return 'پاسخی دریافت نشد؛ احتمالاً اینترنت کند یا قطع است. لطفاً دوباره تلاش کنید.';
   }
   if (
     lower.includes('failed to fetch') ||
@@ -286,13 +286,13 @@ export function mapBrainCloudError(err: unknown, fallback: string): string {
     lower.includes('network') ||
     lower.includes('cannot connect')
   ) {
-    return 'امکان برقراری ارتباط با سرور brainCloud وجود ندارد. لطفاً اتصال اینترنت خود را بررسی کنید.';
+    return 'امکان برقراری ارتباط وجود ندارد. لطفاً اتصال اینترنت خود را بررسی کنید.';
   }
   if (reasonCode === 40207 || (lower.includes('leaderboard') && lower.includes('not found'))) {
-    return 'جدول امتیازات موردنظر هنوز در پنل brainCloud ساخته نشده است.';
+    return 'جدول رتبه‌بندی در حال حاضر در دسترس نیست.';
   }
   if (reasonCode === 40209 || lower.includes('matchmaking')) {
-    return 'سرویس حریف‌یابی (MatchMaking) در پنل brainCloud فعال نیست یا تنظیم نشده است.';
+    return 'حریف‌یابی آنلاین در حال حاضر در دسترس نیست.';
   }
   if (reasonCode === 40303 || reasonCode === 40304 || reasonCode === 40305) {
     return 'نشست آنلاین منقضی شده است؛ لطفاً دوباره تلاش کنید.';
@@ -304,7 +304,7 @@ export function mapBrainCloudError(err: unknown, fallback: string): string {
     return 'در حال حاضر نوبت حریف است یا وضعیت تخته به‌روزرسانی شده؛ چند لحظه صبر کنید.';
   }
   if (status === 400 && lower.includes('app secret')) {
-    return 'کلید یا شناسه برنامه brainCloud معتبر نیست؛ متغیرهای محیطی را بررسی کنید.';
+    return 'امکان اتصال به بخش آنلاین وجود ندارد.';
   }
 
   return fallback;

@@ -72,9 +72,9 @@ export const RulesPanel: React.FC = () => {
         </div>
 
         <div className="py-3.5">
-          <h3 className="font-bold text-stone-900 mb-1">۷. پروفایل، جدول‌های سه‌گانه و همگام‌سازی خودکار</h3>
+          <h3 className="font-bold text-stone-900 mb-1">۷. پروفایل و جدول‌های رتبه‌بندی</h3>
           <p className="text-stone-700">
-            تمامی حالت‌های تک‌نفره، دونفره و مرحله‌ای به‌صورت <strong className="font-semibold text-stone-900">کاملاً آفلاین</strong> روی دستگاه ذخیره می‌شوند و می‌توانید از ۱۵ آواتار محلی در پروفایل خود استفاده کنید. هنگام اتصال به اینترنت، امتیازات در <strong className="font-semibold text-stone-900">۳ جدول جهانی جداگانه</strong> (بازی مرحله‌ای، رکوردهای تک‌نفره و رتبه‌بندی آنلاین Elo) به‌طور <strong className="font-semibold text-stone-900">خودکار</strong> با سرور brainCloud همگام‌سازی می‌شوند؛ در صورت ثبت نکردن نام کاربری نیز یک نام مهمان موقت در نظر گرفته می‌شود.
+            حالت‌های تک‌نفره، دونفره و مرحله‌ای به‌صورت <strong className="font-semibold text-stone-900">آفلاین</strong> روی دستگاه ذخیره می‌شوند و می‌توانید از ۱۵ آواتار محلی در پروفایل خود استفاده کنید. امتیازات شما در <strong className="font-semibold text-stone-900">۳ جدول جهانی جداگانه</strong> (بازی مرحله‌ای، رکوردهای تک‌نفره و رتبه‌بندی آنلاین) نمایش داده می‌شود؛ در صورت انتخاب نکردن نام کاربری نیز یک نام مهمان موقت در نظر گرفته می‌شود.
           </p>
         </div>
 
