@@ -82,6 +82,7 @@ import {
 import {
   OnlineMatchRecord,
   OnlinePlayerSummary,
+  clearOnlineSeekingStateBestEffort,
   fetchPlayerSummary,
   findOrCreateMatch,
   getMyOnlineSide,
@@ -212,6 +213,8 @@ export default function App() {
   const onlineProfileSyncedMatchIdRef = useRef<string | null>(null);
   const isAutoSyncingRef = useRef<boolean>(false);
   const player1NameRef = useRef<string>(player1Name);
+  const searchTokenRef = useRef<number>(0);
+  const onlineLobbyPhaseRef = useRef<OnlineLobbyPhase>(onlineLobbyPhase);
 
   useEffect(() => {
     profileRef.current = profile;
@@ -233,9 +236,38 @@ export default function App() {
     onlineOpponentRef.current = onlineOpponent;
   }, [onlineOpponent]);
 
+  useEffect(() => {
+    onlineLobbyPhaseRef.current = onlineLobbyPhase;
+  }, [onlineLobbyPhase]);
+
+  // Clear active-seeking presence if user closes tab/app while waiting in matchmaking lobby
+  useEffect(() => {
+    const handleUnloadCleanup = () => {
+      if (
+        onlineLobbyPhaseRef.current === 'searching' ||
+        onlineLobbyPhaseRef.current === 'waiting' ||
+        onlineMatchRef.current?.status === 'waiting'
+      ) {
+        clearOnlineSeekingStateBestEffort(profileRef.current);
+      }
+    };
+    window.addEventListener('pagehide', handleUnloadCleanup);
+    window.addEventListener('beforeunload', handleUnloadCleanup);
+    return () => {
+      window.removeEventListener('pagehide', handleUnloadCleanup);
+      window.removeEventListener('beforeunload', handleUnloadCleanup);
+    };
+  }, []);
+
   const silentBackgroundSync = useCallback(
     async (targetProfile: PlayerProfile, targetRecords: RecordsStore) => {
-      if (!isBrainCloudConfigured() || !isNetworkOnline() || isAutoSyncingRef.current) {
+      if (
+        !isBrainCloudConfigured() ||
+        !isNetworkOnline() ||
+        isAutoSyncingRef.current ||
+        onlineLobbyPhaseRef.current === 'searching' ||
+        onlineLobbyPhaseRef.current === 'waiting'
+      ) {
         return;
       }
       const effectiveUsername =
@@ -376,8 +408,8 @@ export default function App() {
 
   const lashkarName = useMemo(() => {
     if (mode === 'online') {
-      if (myOnlineSide === 'lashkar') return profile.username.trim() || 'شما';
-      return onlineOpponent?.username || 'حریف آنلاین';
+      if (myOnlineSide === 'lashkar') return profile.username.trim() || onlineMatch?.player_lashkar_name || 'شما';
+      return onlineOpponent?.username || onlineMatch?.player_lashkar_name || 'حریف آنلاین';
     }
     if (mode === 'stages') return player1Name.trim() || 'شما';
     if (mode === 'ai') {
@@ -392,6 +424,7 @@ export default function App() {
     myOnlineSide,
     profile.username,
     onlineOpponent,
+    onlineMatch?.player_lashkar_name,
     humanSide,
     difficulty,
     player1Name,
@@ -401,8 +434,8 @@ export default function App() {
 
   const divName = useMemo(() => {
     if (mode === 'online') {
-      if (myOnlineSide === 'div') return profile.username.trim() || 'شما';
-      return onlineOpponent?.username || 'حریف آنلاین';
+      if (myOnlineSide === 'div') return profile.username.trim() || onlineMatch?.player_div_name || 'شما';
+      return onlineOpponent?.username || onlineMatch?.player_div_name || 'حریف آنلاین';
     }
     if (mode === 'stages') return 'مدافع مرحله';
     if (mode === 'ai') {
@@ -417,6 +450,7 @@ export default function App() {
     myOnlineSide,
     profile.username,
     onlineOpponent,
+    onlineMatch?.player_div_name,
     humanSide,
     difficulty,
     player1Name,
@@ -617,7 +651,7 @@ export default function App() {
     onlineProfileSyncedMatchIdRef.current = finishedMatch.id;
 
     const deltaObj = finishedMatch.rating_delta;
-    const pid = profileRef.current.id;
+    const pid = getBrainCloudProfileId() ?? profileRef.current.id;
     const isWinner = deltaObj?.winner_id === pid || finishedMatch.winner_id === pid;
     const isLoser =
       deltaObj?.loser_id === pid ||
@@ -701,8 +735,9 @@ export default function App() {
         if (updatedOpponent) {
           setOnlineOpponent(updatedOpponent);
         } else {
+          const myBcId = getBrainCloudProfileId() ?? profileRef.current.id;
           const opponentId =
-            updated.player_div === profileRef.current.id
+            updated.player_div === myBcId
               ? updated.player_lashkar
               : updated.player_div;
           if (
@@ -803,6 +838,9 @@ export default function App() {
       persistPlayerProfile(activeProfile);
       setProfile(activeProfile);
 
+      const requestToken = ++searchTokenRef.current;
+      const isCancelled = () => searchTokenRef.current !== requestToken;
+
       const desiredName = (usernameOverride ?? activeProfile.username).trim();
 
       if (!desiredName || usernameOverride !== undefined) {
@@ -812,6 +850,7 @@ export default function App() {
           records: recordsRef.current,
           requireUsernameForRemote: true,
         });
+        if (isCancelled()) return;
         const syncedWithSide: PlayerProfile = {
           ...syncRes.profile,
           preferredSide: chosenSide,
@@ -836,7 +875,8 @@ export default function App() {
       }
 
       setOnlineLobbyPhase('searching');
-      const result = await findOrCreateMatch(activeProfile, chosenSide);
+      const result = await findOrCreateMatch(activeProfile, chosenSide, { isCancelled });
+      if (isCancelled()) return;
       if (!result.ok || !result.data) {
         setOnlineLobbyPhase(result.offline ? 'offline' : 'error');
         setOnlineLobbyError(
@@ -851,6 +891,7 @@ export default function App() {
         const syncedIdProfile: PlayerProfile = {
           ...activeProfile,
           id: bcProfileId,
+          preferredSide: chosenSide,
         };
         persistPlayerProfile(syncedIdProfile);
         setProfile(syncedIdProfile);
@@ -922,13 +963,14 @@ export default function App() {
   );
 
   const handleCancelOnlineSearch = useCallback(async () => {
+    searchTokenRef.current += 1;
     const waitingMatch = onlineMatchRef.current;
-    await leaveOrForfeitMatch(waitingMatch, profileRef.current, 'waiting');
     setOnlineMatch(null);
     setOnlineOpponent(null);
     setOnlineLobbyOpen(false);
     setOnlineLobbyPhase('idle');
     setOnlineLobbyError(null);
+    await leaveOrForfeitMatch(waitingMatch, profileRef.current, 'waiting');
   }, []);
 
   const handleStartMatch = useCallback(() => {
@@ -1436,20 +1478,26 @@ export default function App() {
     let ratingDelta: number | undefined;
     let myNewRating: number | undefined = profile.rating;
 
+    const myBcId = getBrainCloudProfileId() ?? profile.id;
     if (deltaObj) {
-      if (deltaObj.winner_id === profile.id) {
+      if (deltaObj.winner_id === myBcId) {
         ratingDelta = deltaObj.winner_delta;
         myNewRating = deltaObj.winner_rating ?? profile.rating;
-      } else if (deltaObj.loser_id === profile.id) {
+      } else if (deltaObj.loser_id === myBcId) {
         ratingDelta = deltaObj.loser_delta;
         myNewRating = deltaObj.loser_rating ?? profile.rating;
       }
     }
 
+    const fallbackOpponentName =
+      myOnlineSide === 'div' ? onlineMatch.player_lashkar_name : onlineMatch.player_div_name;
+    const fallbackOpponentRating =
+      myOnlineSide === 'div' ? onlineMatch.player_lashkar_rating : onlineMatch.player_div_rating;
+
     return {
       mySide: myOnlineSide,
-      opponentName: onlineOpponent?.username || 'حریف آنلاین',
-      opponentRating: onlineOpponent?.rating ?? 1000,
+      opponentName: onlineOpponent?.username || fallbackOpponentName || 'حریف آنلاین',
+      opponentRating: onlineOpponent?.rating ?? fallbackOpponentRating ?? 1000,
       myNewRating,
       ratingDelta,
       isWinner,

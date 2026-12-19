@@ -114,6 +114,43 @@ export async function withNetworkTimeout<T>(
 let cachedWrapper: BrainCloudWrapper | null = null;
 let initialized = false;
 let authInFlight: Promise<BrainCloudWrapper | null> | null = null;
+let serverClockOffsetMs = 0;
+let serverClockSynced = false;
+
+export function updateServerClockOffset(serverEpochMs: number | undefined | null): void {
+  if (typeof serverEpochMs !== 'number' || !Number.isFinite(serverEpochMs) || serverEpochMs < 1_000_000_000_000) {
+    return;
+  }
+  serverClockOffsetMs = serverEpochMs - Date.now();
+  serverClockSynced = true;
+}
+
+export function getEstimatedServerNow(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
+export function hasSyncedServerClock(): boolean {
+  return serverClockSynced;
+}
+
+export async function syncBrainCloudServerTime(): Promise<number> {
+  if (!isBrainCloudConfigured() || !isNetworkOnline()) {
+    return getEstimatedServerNow();
+  }
+  try {
+    const res = await callAuthenticatedBrainCloud((w, cb) => {
+      w.brainCloudClient.time.readServerTime(cb);
+    }, 6000);
+    const serverTime = res.data?.server_time;
+    if (typeof serverTime === 'number' && Number.isFinite(serverTime)) {
+      updateServerClockOffset(serverTime);
+      return serverTime;
+    }
+  } catch {
+    // Fall back to previously synced offset or local clock
+  }
+  return getEstimatedServerNow();
+}
 
 export function getBrainCloudWrapper(): BrainCloudWrapper | null {
   if (!isBrainCloudConfigured()) return null;

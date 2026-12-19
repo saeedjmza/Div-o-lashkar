@@ -98,12 +98,31 @@ export function getBuildVersionCode(): number {
   return Number.isFinite(value) ? value : 215;
 }
 
-export function getConfiguredGithubRepo(): string {
-  const raw = typeof __GITHUB_REPO__ === 'string' ? __GITHUB_REPO__.trim() : '';
-  if (!raw) return '';
+export function normalizeGithubRepo(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  // Accept AI Studio linked format: "repo:owner@12345/repo@67890"
+  const repoPrefixMatch = trimmed.match(
+    /^repo:([A-Za-z0-9_.-]+)(?:@\d+)?\/([A-Za-z0-9_.-]+)(?:@\d+)?$/i
+  );
+  if (repoPrefixMatch) {
+    return `${repoPrefixMatch[1]}/${repoPrefixMatch[2]}`;
+  }
   // Accept either "owner/repo" or "https://github.com/owner/repo"
-  const match = raw.match(/(?:github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/)?$/);
-  return match ? match[1] : '';
+  const match = trimmed.match(
+    /(?:github\.com\/)?([A-Za-z0-9_.-]+)(?:@\d+)?\/([A-Za-z0-9_.-]+?)(?:@\d+)?(?:\.git|\/)?$/i
+  );
+  return match ? `${match[1]}/${match[2]}` : '';
+}
+
+export function getConfiguredGithubRepo(): string {
+  const fromDefine =
+    typeof __GITHUB_REPO__ === 'string' ? normalizeGithubRepo(__GITHUB_REPO__) : '';
+  const fromEnv =
+    typeof import.meta.env?.VITE_GITHUB_REPO === 'string'
+      ? normalizeGithubRepo(import.meta.env.VITE_GITHUB_REPO)
+      : '';
+  return fromDefine || fromEnv;
 }
 
 export async function getCurrentAppVersion(): Promise<{
@@ -161,59 +180,100 @@ export function formatBytesToMB(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} مگابایت`;
 }
 
+interface RawGithubRelease {
+  tag_name?: string;
+  name?: string;
+  body?: string;
+  draft?: boolean;
+  published_at?: string;
+  html_url?: string;
+  assets?: Array<{
+    name?: string;
+    browser_download_url?: string;
+    size?: number;
+  }>;
+}
+
+function extractSemver(tagName: string, title: string): string {
+  const fromTag = tagName.trim().match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+  if (fromTag?.[1]) return fromTag[1];
+  const fromTitle = title.trim().match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+  if (fromTitle?.[1]) return fromTitle[1];
+  return tagName.replace(/^v/i, '').split('-')[0].trim() || tagName;
+}
+
+function mapGithubRelease(data: RawGithubRelease, repo: string): UpdateReleaseInfo {
+  const tagName = (data.tag_name || '').trim();
+  const title = (data.name || tagName).trim();
+  const version = extractSemver(tagName, title);
+  const apkAsset = (data.assets || []).find(
+    (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+  );
+
+  return {
+    version,
+    tagName,
+    title: title || version,
+    notes: (data.body || '').trim(),
+    publishedAt: data.published_at,
+    htmlUrl: data.html_url || `https://github.com/${repo}/releases`,
+    apkUrl: apkAsset?.browser_download_url,
+    apkName: apkAsset?.name,
+    apkSizeBytes: apkAsset?.size,
+  };
+}
+
 async function fetchLatestGithubRelease(repo: string): Promise<UpdateReleaseInfo> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 10000);
   try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+    const headers = { Accept: 'application/vnd.github+json' };
+    const latestRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
       method: 'GET',
-      headers: {
-        Accept: 'application/vnd.github+json',
-      },
+      headers,
       cache: 'no-store',
       signal: controller.signal,
     });
 
-    if (res.status === 404) {
-      throw new Error('RELEASE_NOT_FOUND');
+    if (latestRes.ok) {
+      const data = (await latestRes.json()) as RawGithubRelease;
+      return mapGithubRelease(data, repo);
     }
-    if (res.status === 403 || res.status === 429) {
+
+    if (latestRes.status === 403 || latestRes.status === 429) {
       throw new Error('RATE_LIMITED');
     }
-    if (!res.ok) {
-      throw new Error(`HTTP_${res.status}`);
+
+    // Fallback: if /releases/latest returns 404 (e.g. pre-releases only), check /releases list
+    if (latestRes.status === 404) {
+      const listRes = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (listRes.status === 403 || listRes.status === 429) {
+        throw new Error('RATE_LIMITED');
+      }
+      if (!listRes.ok) {
+        throw new Error('RELEASE_NOT_FOUND');
+      }
+      const list = (await listRes.json()) as RawGithubRelease[];
+      const candidates = (Array.isArray(list) ? list : [])
+        .filter((r) => !r.draft)
+        .map((r) => mapGithubRelease(r, repo));
+      if (candidates.length === 0) {
+        throw new Error('RELEASE_NOT_FOUND');
+      }
+      candidates.sort((a, b) => {
+        if (isVersionNewer(a.version, b.version)) return -1;
+        if (isVersionNewer(b.version, a.version)) return 1;
+        return 0;
+      });
+      return candidates[0];
     }
 
-    const data = (await res.json()) as {
-      tag_name?: string;
-      name?: string;
-      body?: string;
-      published_at?: string;
-      html_url?: string;
-      assets?: Array<{
-        name?: string;
-        browser_download_url?: string;
-        size?: number;
-      }>;
-    };
-
-    const tagName = (data.tag_name || '').trim();
-    const version = tagName.replace(/^v/i, '').split('-')[0].trim() || tagName;
-    const apkAsset = (data.assets || []).find((a) =>
-      typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
-    );
-
-    return {
-      version,
-      tagName,
-      title: (data.name || tagName || version).trim(),
-      notes: (data.body || '').trim(),
-      publishedAt: data.published_at,
-      htmlUrl: data.html_url || `https://github.com/${repo}/releases`,
-      apkUrl: apkAsset?.browser_download_url,
-      apkName: apkAsset?.name,
-      apkSizeBytes: apkAsset?.size,
-    };
+    throw new Error(`HTTP_${latestRes.status}`);
   } finally {
     window.clearTimeout(timeoutId);
   }
@@ -315,22 +375,14 @@ export async function checkForAppUpdate(options?: {
     }
   }
 
-  // 2. Check GitHub Releases (always used on Android APK, optional on Web when VITE_GITHUB_REPO is set)
+  // 2. Check GitHub Releases (required to actually compare against GitHub latest release)
   if (!repo) {
-    if (isNativeAndroidApp()) {
-      return {
-        status: 'unconfigured',
-        currentVersion,
-        message:
-          'آدرس مخزن گیتهاب برای بررسی خودکار آپدیت در این بیلد تنظیم نشده است. با ساخت نسخه جدید از طریق GitHub Actions این اطلاعات به‌صورت خودکار ثبت می‌شود.',
-      };
-    }
     return {
-      status: 'up-to-date',
+      status: 'unconfigured',
       currentVersion,
-      message: import.meta.env.DEV
-        ? 'در حالت پیش‌نمایش توسعه، برنامه همیشه آخرین نسخه فعلی را نمایش می‌دهد.'
-        : 'شما از آخرین نسخه تحت وب «دیو و لشکر» استفاده می‌کنید.',
+      message: isNativeAndroidApp()
+        ? 'آدرس مخزن گیتهاب برای بررسی خودکار آپدیت در این بیلد تنظیم نشده است. با ساخت نسخه جدید از طریق GitHub Actions این اطلاعات به‌صورت خودکار ثبت می‌شود.'
+        : 'آدرس مخزن گیتهاب (VITE_GITHUB_REPO) در این محیط تنظیم نشده است، بنابراین امکان مقایسه با آخرین Release گیتهاب وجود ندارد.',
     };
   }
 
@@ -338,7 +390,7 @@ export async function checkForAppUpdate(options?: {
     const release = await fetchLatestGithubRelease(repo);
     const newer = isVersionNewer(release.version, currentVersion);
 
-    if (newer && (!isNativeAndroidApp() || release.apkUrl)) {
+    if (newer) {
       return {
         status: 'update-available',
         channel: isNativeAndroidApp() ? 'android-apk' : 'pwa',

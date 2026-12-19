@@ -374,6 +374,16 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     <Download className="w-4 h-4" />
                     <span>دریافت فایل نصب اندروید (APK)</span>
                   </a>
+                ) : release && !release.apkUrl ? (
+                  <a
+                    href={release.htmlUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-800 hover:bg-teal-900 text-white font-bold text-sm shadow-sm transition-all"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>مشاهده نسخه جدید در گیتهاب</span>
+                  </a>
                 ) : (
                   <button
                     type="button"

@@ -14,6 +14,7 @@ import {
   isNetworkOnline,
   mapBrainCloudError,
   resetBrainCloudSession,
+  updateServerClockOffset,
 } from './brainCloudClient';
 
 const PROFILE_STORAGE_KEY = 'div_lashkar_player_profile_v1';
@@ -64,6 +65,14 @@ export interface ProfileSyncResult {
   requiresUsername?: boolean;
 }
 
+export interface SeekingEntityPatch {
+  seekingMatch: boolean;
+  seekingSide: PlayerSide | null;
+  seekingSessionId: string | null;
+  seekingUpdatedAt: number;
+  seekingStartedAt?: number;
+}
+
 interface StoredBrainCloudEntityData {
   username: string;
   avatarId: string;
@@ -72,6 +81,11 @@ interface StoredBrainCloudEntityData {
   losses: number;
   puzzlesSolved: number;
   preferredSide?: PlayerSide;
+  seekingMatch?: boolean;
+  seekingSide?: PlayerSide | null;
+  seekingSessionId?: string | null;
+  seekingUpdatedAt?: number;
+  seekingStartedAt?: number;
   updatedAt: number;
 }
 
@@ -277,9 +291,13 @@ export function importLocalStageRecordsIntoProfile(
   return next;
 }
 
-export async function syncProfileEntityStats(profile: PlayerProfile): Promise<{
+export async function syncProfileEntityStats(
+  profile: PlayerProfile,
+  options: { seekingPatch?: SeekingEntityPatch } = {}
+): Promise<{
   entityId: string | null;
   entityVersion: number;
+  entityUpdatedAt: number | null;
   merged: Pick<PlayerProfile, 'rating' | 'wins' | 'losses' | 'puzzlesSolved'>;
 }> {
   const readRes = await callAuthenticatedBrainCloud((wrapper, cb) => {
@@ -289,11 +307,15 @@ export async function syncProfileEntityStats(profile: PlayerProfile): Promise<{
   const existingList: Array<{
     entityId: string;
     version: number;
+    updatedAt?: number;
     data?: Partial<StoredBrainCloudEntityData>;
   }> = readRes.data?.entities ?? [];
 
   const existing = existingList[0];
   const remoteData = existing?.data ?? {};
+  if (typeof existing?.updatedAt === 'number') {
+    updateServerClockOffset(existing.updatedAt);
+  }
 
   const mergedWins = Math.max(profile.wins, typeof remoteData.wins === 'number' ? remoteData.wins : 0);
   const mergedLosses = Math.max(
@@ -311,6 +333,34 @@ export async function syncProfileEntityStats(profile: PlayerProfile): Promise<{
     computePlayerRating(mergedWins, mergedLosses, mergedPuzzles)
   );
 
+  // Preserve seeking metadata only if explicitly patched (or keep existing fields untouched during normal profile syncs)
+  const seekingFields: Pick<
+    StoredBrainCloudEntityData,
+    'seekingMatch' | 'seekingSide' | 'seekingSessionId' | 'seekingUpdatedAt' | 'seekingStartedAt'
+  > = options.seekingPatch
+    ? {
+        seekingMatch: options.seekingPatch.seekingMatch,
+        seekingSide: options.seekingPatch.seekingSide,
+        seekingSessionId: options.seekingPatch.seekingSessionId,
+        seekingUpdatedAt: options.seekingPatch.seekingUpdatedAt,
+        seekingStartedAt:
+          options.seekingPatch.seekingStartedAt ??
+          (options.seekingPatch.seekingMatch ? options.seekingPatch.seekingUpdatedAt : 0),
+      }
+    : {
+        seekingMatch: remoteData.seekingMatch === true,
+        seekingSide:
+          remoteData.seekingSide === 'div' || remoteData.seekingSide === 'lashkar'
+            ? remoteData.seekingSide
+            : null,
+        seekingSessionId:
+          typeof remoteData.seekingSessionId === 'string' ? remoteData.seekingSessionId : null,
+        seekingUpdatedAt:
+          typeof remoteData.seekingUpdatedAt === 'number' ? remoteData.seekingUpdatedAt : 0,
+        seekingStartedAt:
+          typeof remoteData.seekingStartedAt === 'number' ? remoteData.seekingStartedAt : 0,
+      };
+
   const payload: StoredBrainCloudEntityData = {
     username: profile.username,
     avatarId: profile.avatarId,
@@ -319,6 +369,7 @@ export async function syncProfileEntityStats(profile: PlayerProfile): Promise<{
     losses: mergedLosses,
     puzzlesSolved: mergedPuzzles,
     preferredSide: profile.preferredSide ?? remoteData.preferredSide,
+    ...seekingFields,
     updatedAt: Date.now(),
   };
 
@@ -336,9 +387,13 @@ export async function syncProfileEntityStats(profile: PlayerProfile): Promise<{
         cb
       );
     });
+    const updatedAt =
+      typeof updateRes.data?.updatedAt === 'number' ? updateRes.data.updatedAt : null;
+    if (updatedAt !== null) updateServerClockOffset(updatedAt);
     return {
       entityId: existing.entityId,
       entityVersion: updateRes.data?.version ?? existing.version + 1,
+      entityUpdatedAt: updatedAt,
       merged: {
         rating: mergedRating,
         wins: mergedWins,
@@ -356,10 +411,14 @@ export async function syncProfileEntityStats(profile: PlayerProfile): Promise<{
       cb
     );
   });
+  const createdAt =
+    typeof createRes.data?.updatedAt === 'number' ? createRes.data.updatedAt : null;
+  if (createdAt !== null) updateServerClockOffset(createdAt);
 
   return {
     entityId: createRes.data?.entityId ?? null,
     entityVersion: createRes.data?.version ?? 1,
+    entityUpdatedAt: createdAt,
     merged: {
       rating: mergedRating,
       wins: mergedWins,
@@ -613,6 +672,7 @@ export async function saveAndSyncPlayerProfile(
       wins: entitySync.merged.wins,
       losses: entitySync.merged.losses,
       puzzlesSolved: entitySync.merged.puzzlesSolved,
+      preferredSide: localSaved.preferredSide,
       entityId: entitySync.entityId,
       entityVersion: entitySync.entityVersion,
       pendingSync: false,

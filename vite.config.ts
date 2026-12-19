@@ -2,10 +2,11 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const fileEnv = loadEnv(mode, process.cwd(), '');
   const pkgVersion = (() => {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
@@ -17,18 +18,44 @@ export default defineConfig(() => {
     }
   })();
 
+  const resolvedAppVersion = (
+    process.env.VITE_APP_VERSION ||
+    process.env.APP_VERSION_NAME ||
+    fileEnv.VITE_APP_VERSION ||
+    pkgVersion
+  ).trim();
+  const resolvedVersionCode =
+    Number.parseInt(
+      process.env.VITE_APP_VERSION_CODE ||
+        process.env.APP_VERSION_CODE ||
+        fileEnv.VITE_APP_VERSION_CODE ||
+        '215',
+      10
+    ) || 215;
+  const normalizeGithubRepo = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    const repoPrefixMatch = trimmed.match(
+      /^repo:([A-Za-z0-9_.-]+)(?:@\d+)?\/([A-Za-z0-9_.-]+)(?:@\d+)?$/i
+    );
+    if (repoPrefixMatch) {
+      return `${repoPrefixMatch[1]}/${repoPrefixMatch[2]}`;
+    }
+    const urlOrSlugMatch = trimmed.match(
+      /(?:github\.com\/)?([A-Za-z0-9_.-]+)(?:@\d+)?\/([A-Za-z0-9_.-]+?)(?:@\d+)?(?:\.git|\/)?$/i
+    );
+    return urlOrSlugMatch ? `${urlOrSlugMatch[1]}/${urlOrSlugMatch[2]}` : '';
+  };
+
+  const resolvedGithubRepo =
+    normalizeGithubRepo(fileEnv.VITE_GITHUB_REPO || '') ||
+    normalizeGithubRepo(process.env.VITE_GITHUB_REPO || '');
+
   return {
     define: {
-      __APP_VERSION__: JSON.stringify(
-        (process.env.VITE_APP_VERSION || process.env.APP_VERSION_NAME || pkgVersion).trim()
-      ),
-      __APP_VERSION_CODE__: JSON.stringify(
-        Number.parseInt(
-          process.env.VITE_APP_VERSION_CODE || process.env.APP_VERSION_CODE || '215',
-          10
-        ) || 215
-      ),
-      __GITHUB_REPO__: JSON.stringify((process.env.VITE_GITHUB_REPO || '').trim()),
+      __APP_VERSION__: JSON.stringify(resolvedAppVersion),
+      __APP_VERSION_CODE__: JSON.stringify(resolvedVersionCode),
+      __GITHUB_REPO__: JSON.stringify(resolvedGithubRepo),
     },
     plugins: [
       react(),

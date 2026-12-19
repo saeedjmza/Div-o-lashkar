@@ -41326,6 +41326,27 @@ async function withNetworkTimeout(promise, timeoutMs = NETWORK_TIMEOUT_MS, timeo
 var cachedWrapper = null;
 var initialized = false;
 var authInFlight = null;
+var serverClockOffsetMs = 0;
+function updateServerClockOffset(serverEpochMs) {
+	if (typeof serverEpochMs !== "number" || !Number.isFinite(serverEpochMs) || serverEpochMs < 1e12) return;
+	serverClockOffsetMs = serverEpochMs - Date.now();
+}
+function getEstimatedServerNow() {
+	return Date.now() + serverClockOffsetMs;
+}
+async function syncBrainCloudServerTime() {
+	if (!isBrainCloudConfigured() || !isNetworkOnline()) return getEstimatedServerNow();
+	try {
+		const serverTime = (await callAuthenticatedBrainCloud((w, cb) => {
+			w.brainCloudClient.time.readServerTime(cb);
+		}, 6e3)).data?.server_time;
+		if (typeof serverTime === "number" && Number.isFinite(serverTime)) {
+			updateServerClockOffset(serverTime);
+			return serverTime;
+		}
+	} catch {}
+	return getEstimatedServerNow();
+}
 function getBrainCloudWrapper() {
 	if (!isBrainCloudConfigured()) return null;
 	if (!cachedWrapper) cachedWrapper = new import_client$1.BrainCloudWrapper(WRAPPER_NAME);
@@ -41570,16 +41591,30 @@ function importLocalStageRecordsIntoProfile(current, records) {
 	persistPlayerProfile(next);
 	return next;
 }
-async function syncProfileEntityStats(profile) {
+async function syncProfileEntityStats(profile, options = {}) {
 	const existing = ((await callAuthenticatedBrainCloud((wrapper, cb) => {
 		wrapper.brainCloudClient.entity.getEntitiesByType("div_lashkar_profile", cb);
 	})).data?.entities ?? [])[0];
 	const remoteData = existing?.data ?? {};
+	if (typeof existing?.updatedAt === "number") updateServerClockOffset(existing.updatedAt);
 	const mergedWins = Math.max(profile.wins, typeof remoteData.wins === "number" ? remoteData.wins : 0);
 	const mergedLosses = Math.max(profile.losses, typeof remoteData.losses === "number" ? remoteData.losses : 0);
 	const mergedPuzzles = Math.max(profile.puzzlesSolved, typeof remoteData.puzzlesSolved === "number" ? remoteData.puzzlesSolved : 0);
 	const remoteRating = typeof remoteData.rating === "number" ? remoteData.rating : 1e3;
 	const mergedRating = Math.max(profile.rating, remoteRating, computePlayerRating(mergedWins, mergedLosses, mergedPuzzles));
+	const seekingFields = options.seekingPatch ? {
+		seekingMatch: options.seekingPatch.seekingMatch,
+		seekingSide: options.seekingPatch.seekingSide,
+		seekingSessionId: options.seekingPatch.seekingSessionId,
+		seekingUpdatedAt: options.seekingPatch.seekingUpdatedAt,
+		seekingStartedAt: options.seekingPatch.seekingStartedAt ?? (options.seekingPatch.seekingMatch ? options.seekingPatch.seekingUpdatedAt : 0)
+	} : {
+		seekingMatch: remoteData.seekingMatch === true,
+		seekingSide: remoteData.seekingSide === "div" || remoteData.seekingSide === "lashkar" ? remoteData.seekingSide : null,
+		seekingSessionId: typeof remoteData.seekingSessionId === "string" ? remoteData.seekingSessionId : null,
+		seekingUpdatedAt: typeof remoteData.seekingUpdatedAt === "number" ? remoteData.seekingUpdatedAt : 0,
+		seekingStartedAt: typeof remoteData.seekingStartedAt === "number" ? remoteData.seekingStartedAt : 0
+	};
 	const payload = {
 		username: profile.username,
 		avatarId: profile.avatarId,
@@ -41588,6 +41623,7 @@ async function syncProfileEntityStats(profile) {
 		losses: mergedLosses,
 		puzzlesSolved: mergedPuzzles,
 		preferredSide: profile.preferredSide ?? remoteData.preferredSide,
+		...seekingFields,
 		updatedAt: Date.now()
 	};
 	const publicReadAcl = { other: 1 };
@@ -41595,9 +41631,12 @@ async function syncProfileEntityStats(profile) {
 		const updateRes = await callAuthenticatedBrainCloud((wrapper, cb) => {
 			wrapper.brainCloudClient.entity.updateEntity(existing.entityId, PLAYER_PROFILE_ENTITY_TYPE, payload, publicReadAcl, -1, cb);
 		});
+		const updatedAt = typeof updateRes.data?.updatedAt === "number" ? updateRes.data.updatedAt : null;
+		if (updatedAt !== null) updateServerClockOffset(updatedAt);
 		return {
 			entityId: existing.entityId,
 			entityVersion: updateRes.data?.version ?? existing.version + 1,
+			entityUpdatedAt: updatedAt,
 			merged: {
 				rating: mergedRating,
 				wins: mergedWins,
@@ -41609,9 +41648,12 @@ async function syncProfileEntityStats(profile) {
 	const createRes = await callAuthenticatedBrainCloud((wrapper, cb) => {
 		wrapper.brainCloudClient.entity.createEntity(PLAYER_PROFILE_ENTITY_TYPE, payload, publicReadAcl, cb);
 	});
+	const createdAt = typeof createRes.data?.updatedAt === "number" ? createRes.data.updatedAt : null;
+	if (createdAt !== null) updateServerClockOffset(createdAt);
 	return {
 		entityId: createRes.data?.entityId ?? null,
 		entityVersion: createRes.data?.version ?? 1,
+		entityUpdatedAt: createdAt,
 		merged: {
 			rating: mergedRating,
 			wins: mergedWins,
@@ -41788,6 +41830,7 @@ async function saveAndSyncPlayerProfile(current, options = {}) {
 			wins: entitySync.merged.wins,
 			losses: entitySync.merged.losses,
 			puzzlesSolved: entitySync.merged.puzzlesSolved,
+			preferredSide: localSaved.preferredSide,
 			entityId: entitySync.entityId,
 			entityVersion: entitySync.entityVersion,
 			pendingSync: false,
@@ -41833,7 +41876,21 @@ function switchToNewGuestAccount(keepAvatarId = DEFAULT_AVATAR_ID) {
 }
 // src/services/onlineGame.ts
 var WAITING_MATCH_ID = "__braincloud_waiting__";
-var POLL_INTERVAL_MS = 4500;
+var MM_QUEUE_ENTITY_TYPE = "div_lashkar_mm_queue";
+var MATCH_PROTOCOL_VERSION = 2;
+var POLL_INTERVAL_MS = 3e3;
+var QUEUE_TTL_MS = 25e3;
+var QUEUE_FRESHNESS_MS = 18e3;
+var INITIATOR_GRACE_MS = 8e3;
+var MATCH_FRESHNESS_BUFFER_MS = 25e3;
+var MAX_QUEUE_SCAN = 25;
+var activeQueueEntityId = null;
+function createSearchSessionId() {
+	try {
+		if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return `seek_${crypto.randomUUID()}`;
+	} catch {}
+	return `seek_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 function buildInitialOnlineBoardPayload() {
 	return {
 		board: createInitialBoard(),
@@ -41887,14 +41944,11 @@ function parseRawAsyncMatch(raw) {
 	const rawStatusField = typeof raw.status === "string" ? raw.status : raw.status?.status;
 	const statusStr = String(rawStatusField ?? ms.status ?? sm.status ?? "PENDING").toUpperCase();
 	const isCompleted = statusStr === "COMPLETE" || statusStr === "ABANDONED" || statusStr === "EXPIRED" || ms.status === "finished" || sm.status === "finished" || Boolean(ms.winner_id || sm.winner_id);
-	let playerDiv = ms.player_div ?? sm.player_div ?? null;
-	let playerLashkar = ms.player_lashkar ?? sm.player_lashkar ?? null;
-	if ((!playerDiv || !playerLashkar) && Array.isArray(raw.players) && raw.players.length >= 2) {
-		playerLashkar = playerLashkar ?? raw.players[0]?.playerId ?? null;
-		playerDiv = playerDiv ?? raw.players[1]?.playerId ?? null;
-	}
+	const playerDiv = typeof (ms.player_div ?? sm.player_div) === "string" && String(ms.player_div ?? sm.player_div).trim().length > 0 ? String(ms.player_div ?? sm.player_div).trim() : null;
+	const playerLashkar = typeof (ms.player_lashkar ?? sm.player_lashkar) === "string" && String(ms.player_lashkar ?? sm.player_lashkar).trim().length > 0 ? String(ms.player_lashkar ?? sm.player_lashkar).trim() : null;
 	let winnerId = ms.winner_id ?? sm.winner_id ?? null;
 	if (statusStr === "ABANDONED" && !winnerId && sm.forfeitBy) winnerId = sm.forfeitBy === playerDiv ? playerLashkar : playerDiv;
+	const rawCreatedAt = typeof ms.created_at === "number" ? ms.created_at : typeof sm.created_at === "number" ? sm.created_at : typeof raw.createdAt === "number" ? raw.createdAt : typeof raw.updatedAt === "number" ? raw.updatedAt : void 0;
 	const normalizedBoard = {
 		board: boardPayload.board,
 		lashkarCount: typeof boardPayload.lashkarCount === "number" ? boardPayload.lashkarCount : countRemainingLashkar(boardPayload.board),
@@ -41919,6 +41973,8 @@ function parseRawAsyncMatch(raw) {
 		winner_id: winnerId,
 		rating_applied: Boolean(ms.rating_applied ?? sm.rating_applied),
 		rating_delta: ms.rating_delta ?? sm.rating_delta ?? null,
+		created_at: rawCreatedAt,
+		match_protocol: typeof ms.match_protocol === "number" ? ms.match_protocol : typeof sm.match_protocol === "number" ? sm.match_protocol : void 0,
 		updated_at: ms.updated_at ?? (typeof raw.updatedAt === "number" ? new Date(raw.updatedAt).toISOString() : (/* @__PURE__ */ new Date()).toISOString())
 	};
 }
@@ -41944,7 +42000,7 @@ function normalizePlayerSide(side) {
 function getOppositeSide(side) {
 	return side === "lashkar" ? "div" : "lashkar";
 }
-function createWaitingMatchStub(player, bcProfileId, preferredSide) {
+function createWaitingMatchStub(player, bcProfileId, preferredSide, seekingSessionId, seekingStartedAt, queueEntityId) {
 	const isDiv = normalizePlayerSide(preferredSide) === "div";
 	return {
 		id: WAITING_MATCH_ID,
@@ -41963,8 +42019,100 @@ function createWaitingMatchStub(player, bcProfileId, preferredSide) {
 		winner_id: null,
 		rating_applied: false,
 		rating_delta: null,
-		updated_at: (/* @__PURE__ */ new Date()).toISOString()
+		created_at: seekingStartedAt,
+		match_protocol: MATCH_PROTOCOL_VERSION,
+		updated_at: (/* @__PURE__ */ new Date()).toISOString(),
+		seekingSessionId,
+		seekingStartedAt,
+		queueEntityId
 	};
+}
+function buildQueueTicketData(player, myProfileId, side, sessionId, startedAt, heartbeatAt) {
+	return {
+		profileId: myProfileId,
+		side: normalizePlayerSide(side),
+		username: player.username.trim() || `مهمان_${myProfileId.slice(0, 4)}`,
+		avatarId: player.avatarId,
+		rating: Math.round(player.rating || 1e3),
+		wins: player.wins || 0,
+		losses: player.losses || 0,
+		puzzlesSolved: player.puzzlesSolved || 0,
+		sessionId,
+		protocol: MATCH_PROTOCOL_VERSION,
+		heartbeatAt,
+		startedAt
+	};
+}
+async function deleteOwnedQueueTickets(myProfileId) {
+	const idsToDelete = /* @__PURE__ */ new Set();
+	if (activeQueueEntityId) {
+		idsToDelete.add(activeQueueEntityId);
+		activeQueueEntityId = null;
+	}
+	try {
+		const list = (await callAuthenticatedBrainCloud((w, cb) => {
+			w.brainCloudClient.globalEntity.getList({
+				entityType: MM_QUEUE_ENTITY_TYPE,
+				"data.profileId": myProfileId
+			}, null, 10, cb);
+		}, 5e3)).data?.entityList ?? [];
+		for (const item of list) if (item?.entityId) idsToDelete.add(item.entityId);
+	} catch {}
+	await Promise.allSettled(Array.from(idsToDelete).map((entityId) => callAuthenticatedBrainCloud((w, cb) => {
+		w.brainCloudClient.globalEntity.deleteEntity(entityId, -1, cb);
+	}, 5e3)));
+}
+async function upsertQueueTicket(player, myProfileId, side, sessionId, startedAt, existingEntityId) {
+	const ticket = buildQueueTicketData(player, myProfileId, side, sessionId, startedAt, getEstimatedServerNow());
+	if (existingEntityId) try {
+		const updRes = await callAuthenticatedBrainCloud((w, cb) => {
+			w.brainCloudClient.globalEntity.updateEntity(existingEntityId, -1, ticket, cb);
+		}, 6e3);
+		await callAuthenticatedBrainCloud((w, cb) => {
+			w.brainCloudClient.globalEntity.updateEntityTimeToLive(existingEntityId, QUEUE_TTL_MS, -1, cb);
+		}, 6e3);
+		if (typeof updRes.data?.updatedAt === "number") updateServerClockOffset(updRes.data.updatedAt);
+		activeQueueEntityId = existingEntityId;
+		return existingEntityId;
+	} catch {
+		if (activeQueueEntityId === existingEntityId) activeQueueEntityId = null;
+	}
+	await deleteOwnedQueueTickets(myProfileId);
+	const createRes = await callAuthenticatedBrainCloud((w, cb) => {
+		w.brainCloudClient.globalEntity.createEntity(MM_QUEUE_ENTITY_TYPE, QUEUE_TTL_MS, { other: 1 }, ticket, cb);
+	}, 6e3);
+	const createdId = typeof createRes.data?.entityId === "string" ? createRes.data.entityId : null;
+	if (typeof createRes.data?.updatedAt === "number") updateServerClockOffset(createRes.data.updatedAt);
+	activeQueueEntityId = createdId;
+	return createdId;
+}
+async function clearOnlineSeekingState(player) {
+	if (!isBrainCloudConfigured() || !isNetworkOnline()) return;
+	const bcProfileId = getBrainCloudProfileId() ?? player.id;
+	const cleanUsername = player.username.trim() || `مهمان_${bcProfileId.slice(0, 4)}`;
+	await Promise.allSettled([
+		deleteOwnedQueueTickets(bcProfileId),
+		callAuthenticatedBrainCloud((w, cb) => {
+			w.brainCloudClient.matchMaking.disableMatchMaking(cb);
+		}, 5e3),
+		callAuthenticatedBrainCloud((w, cb) => {
+			w.brainCloudClient.playerState.updateAttributes({ seekingMatch: "false" }, false, cb);
+		}, 5e3),
+		syncProfileEntityStats({
+			...player,
+			id: bcProfileId,
+			username: cleanUsername
+		}, { seekingPatch: {
+			seekingMatch: false,
+			seekingSide: null,
+			seekingSessionId: null,
+			seekingUpdatedAt: 0,
+			seekingStartedAt: 0
+		} })
+	]);
+}
+function clearOnlineSeekingStateBestEffort(player) {
+	clearOnlineSeekingState(player).catch(() => {});
 }
 async function fetchPlayerSummary(playerId) {
 	if (!isBrainCloudConfigured() || !isNetworkOnline() || !playerId) return null;
@@ -42122,19 +42270,29 @@ async function getSoloLeaderboard(limit = 25) {
 		})
 	};
 }
-async function findIncomingActiveMatch(myProfileId) {
+async function findIncomingActiveMatch(myProfileId, options = {}) {
 	const activeCandidates = ((await callAuthenticatedBrainCloud((w, cb) => {
 		w.brainCloudClient.asyncMatch.findMatches(cb);
 	})).data?.results ?? []).filter((m) => {
 		const rawStatusField = typeof m.status === "string" ? m.status : m.status?.status;
 		const st = String(rawStatusField ?? "").toUpperCase();
-		return st !== "COMPLETE" && st !== "ABANDONED" && st !== "EXPIRED";
+		if (st === "COMPLETE" || st === "ABANDONED" || st === "EXPIRED") return false;
+		if (options.requireProtocol !== void 0) {
+			const roughProto = m.summary?.match_protocol ?? m.matchState?.match_protocol;
+			if (roughProto !== void 0 && roughProto !== options.requireProtocol) return false;
+		}
+		if (options.minCreatedAt !== void 0) {
+			const roughCreated = typeof m.summary?.created_at === "number" ? m.summary.created_at : typeof m.createdAt === "number" ? m.createdAt : typeof m.updatedAt === "number" ? m.updatedAt : void 0;
+			if (roughCreated !== void 0 && roughCreated < options.minCreatedAt) return false;
+		}
+		return true;
 	}).sort((a, b) => {
-		const diff = (a.createdAt ?? a.updatedAt ?? 0) - (b.createdAt ?? b.updatedAt ?? 0);
-		if (diff !== 0) return diff;
+		const aTime = a.summary?.created_at ?? a.createdAt ?? a.updatedAt ?? 0;
+		const bTime = b.summary?.created_at ?? b.createdAt ?? b.updatedAt ?? 0;
+		if (aTime !== bTime) return bTime - aTime;
 		return String(a.ownerId ?? "").localeCompare(String(b.ownerId ?? ""));
 	});
-	for (const candidate of activeCandidates) {
+	for (const candidate of activeCandidates.slice(0, 10)) {
 		if (!candidate.ownerId || !candidate.matchId) continue;
 		const rawFull = (await callAuthenticatedBrainCloud((w, cb) => {
 			w.brainCloudClient.asyncMatch.readMatch(candidate.ownerId, candidate.matchId, cb);
@@ -42144,100 +42302,108 @@ async function findIncomingActiveMatch(myProfileId) {
 			ownerId: rawFull.ownerId ?? candidate.ownerId,
 			matchId: rawFull.matchId ?? candidate.matchId
 		});
-		if (parsed && parsed.status === "playing" && parsed.player_div && parsed.player_lashkar && parsed.player_div !== parsed.player_lashkar && (parsed.player_div === myProfileId || parsed.player_lashkar === myProfileId)) return {
+		if (!parsed || parsed.status !== "playing" || !parsed.player_div || !parsed.player_lashkar || parsed.player_div === parsed.player_lashkar || parsed.player_div !== myProfileId && parsed.player_lashkar !== myProfileId) continue;
+		if (options.requireProtocol !== void 0 && parsed.match_protocol !== options.requireProtocol) continue;
+		if (options.minCreatedAt !== void 0) {
+			if (typeof parsed.created_at !== "number" || parsed.created_at < options.minCreatedAt) continue;
+		}
+		if (options.expectedSide) {
+			if (getMyOnlineSide(parsed, myProfileId) !== options.expectedSide) continue;
+		}
+		if (parsed.move_count === 0 && parsed.turn !== "lashkar") continue;
+		return {
 			match: parsed,
 			opponent: buildOpponentSummaryFromMatch(parsed, myProfileId, rawFull.players ?? candidate.players)
 		};
 	}
 	return null;
 }
-async function resolveCandidateProfileInfo(candidate) {
-	const friendData = candidate.summaryFriendData ?? {};
-	const friendRole = friendData.preferredRole === "div" || friendData.preferredRole === "lashkar" ? friendData.preferredRole : null;
-	if (friendRole) return {
-		role: friendRole,
-		username: typeof friendData.username === "string" ? friendData.username : void 0,
-		rating: typeof friendData.rating === "number" ? Math.round(friendData.rating) : void 0,
-		wins: typeof friendData.wins === "number" ? friendData.wins : void 0,
-		losses: typeof friendData.losses === "number" ? friendData.losses : void 0,
-		puzzlesSolved: typeof friendData.puzzlesSolved === "number" ? friendData.puzzlesSolved : void 0,
-		avatarId: typeof friendData.avatarId === "string" ? friendData.avatarId : void 0
-	};
-	try {
-		const entities = (await callAuthenticatedBrainCloud((w, cb) => {
-			w.brainCloudClient.entity.getSharedEntitiesForProfileId(String(candidate.playerId), cb);
-		}, 6e3)).data?.entities ?? [];
-		const data = (entities.find((e) => e.entityType === "div_lashkar_profile") ?? entities[0])?.data;
-		if (data) return {
-			role: data.preferredSide === "div" || data.preferredSide === "lashkar" ? data.preferredSide : data.preferredRole === "div" || data.preferredRole === "lashkar" ? data.preferredRole : null,
-			username: typeof data.username === "string" ? data.username : void 0,
-			rating: typeof data.rating === "number" ? Math.round(data.rating) : void 0,
-			wins: typeof data.wins === "number" ? data.wins : void 0,
-			losses: typeof data.losses === "number" ? data.losses : void 0,
-			puzzlesSolved: typeof data.puzzlesSolved === "number" ? data.puzzlesSolved : void 0,
-			avatarId: typeof data.avatarId === "string" ? data.avatarId : void 0
-		};
-	} catch {}
-	return { role: null };
-}
-async function tryMatchmakeAndCreateAsyncMatch(player, myProfileId, preferredSide) {
+async function tryMatchFromLiveQueue(params) {
+	const { player, myProfileId, preferredSide, candidateFirstSeen, isCancelled } = params;
 	const safeSide = normalizePlayerSide(preferredSide);
 	const oppositeSide = getOppositeSide(safeSide);
-	let verifiedCandidates = [];
-	let lastFatalError = null;
-	for (const delta of [600, 5e3]) {
-		let foundByAttr = [];
-		try {
-			foundByAttr = (await callAuthenticatedBrainCloud((w, cb) => {
-				w.brainCloudClient.matchMaking.findPlayersWithAttributes(delta, 20, { preferredRole: oppositeSide }, cb);
-			})).data?.matchesFound ?? [];
-		} catch (err) {
-			if ((err instanceof BrainCloudApiError ? err.reasonCode : void 0) === 40209) throw err;
-			lastFatalError = err;
-			foundByAttr = [];
-		}
-		const attrPool = foundByAttr.filter((p) => p?.playerId && p.playerId !== myProfileId);
-		if (attrPool.length > 0) verifiedCandidates = (await Promise.all(attrPool.slice(0, 10).map(async (raw) => ({
-			raw,
-			info: await resolveCandidateProfileInfo(raw)
-		})))).filter((c) => c.info.role === oppositeSide || c.info.role === null);
-		if (verifiedCandidates.length === 0) {
-			let foundGeneral = [];
-			try {
-				foundGeneral = (await callAuthenticatedBrainCloud((w, cb) => {
-					w.brainCloudClient.matchMaking.findPlayers(delta, 20, cb);
-				})).data?.matchesFound ?? [];
-			} catch (err) {
-				if ((err instanceof BrainCloudApiError ? err.reasonCode : void 0) === 40209) throw err;
-				lastFatalError = err;
-				foundGeneral = [];
+	if (isCancelled?.()) return null;
+	const listRes = await callAuthenticatedBrainCloud((w, cb) => {
+		w.brainCloudClient.globalEntity.getList({
+			entityType: MM_QUEUE_ENTITY_TYPE,
+			"data.side": oppositeSide,
+			"data.protocol": MATCH_PROTOCOL_VERSION
+		}, { createdAt: 1 }, MAX_QUEUE_SCAN, cb);
+	}, 6500);
+	const serverNow = typeof listRes.data?._serverTime === "number" ? listRes.data._serverTime : getEstimatedServerNow();
+	if (typeof listRes.data?._serverTime === "number") updateServerClockOffset(listRes.data._serverTime);
+	const rawEntities = listRes.data?.entityList ?? [];
+	const validTickets = [];
+	for (const entity of rawEntities) {
+		const data = entity?.data;
+		if (!data) continue;
+		const oppId = typeof data.profileId === "string" ? data.profileId.trim() : "";
+		if (!oppId || oppId === myProfileId) continue;
+		if (data.protocol !== MATCH_PROTOCOL_VERSION) continue;
+		if (data.side !== oppositeSide) continue;
+		if (typeof data.sessionId !== "string" || data.sessionId.trim().length < 6) continue;
+		const updatedAge = typeof entity.updatedAt === "number" ? serverNow - entity.updatedAt : 1e400;
+		const heartbeatAge = typeof data.heartbeatAt === "number" ? serverNow - data.heartbeatAt : 1e400;
+		if (updatedAge < -15e3 || updatedAge > QUEUE_FRESHNESS_MS || heartbeatAge < -15e3 || heartbeatAge > QUEUE_FRESHNESS_MS) continue;
+		validTickets.push({
+			entity,
+			data: {
+				profileId: oppId,
+				side: oppositeSide,
+				username: typeof data.username === "string" && data.username.trim() ? data.username.trim() : "حریف آنلاین",
+				avatarId: typeof data.avatarId === "string" ? data.avatarId : void 0,
+				rating: typeof data.rating === "number" ? Math.round(data.rating) : 1e3,
+				wins: typeof data.wins === "number" ? data.wins : 0,
+				losses: typeof data.losses === "number" ? data.losses : 0,
+				puzzlesSolved: typeof data.puzzlesSolved === "number" ? data.puzzlesSolved : 0,
+				sessionId: data.sessionId.trim(),
+				protocol: MATCH_PROTOCOL_VERSION,
+				heartbeatAt: data.heartbeatAt,
+				startedAt: typeof data.startedAt === "number" ? data.startedAt : serverNow
 			}
-			const generalPool = foundGeneral.filter((p) => p?.playerId && p.playerId !== myProfileId);
-			if (generalPool.length > 0) verifiedCandidates = (await Promise.all(generalPool.slice(0, 10).map(async (raw) => ({
-				raw,
-				info: await resolveCandidateProfileInfo(raw)
-			})))).filter((c) => c.info.role === oppositeSide);
-		}
-		if (verifiedCandidates.length > 0) break;
+		});
 	}
-	if (verifiedCandidates.length === 0) {
-		if (lastFatalError && !isNetworkOnline()) throw lastFatalError;
+	if (validTickets.length === 0 || isCancelled?.()) {
+		candidateFirstSeen.clear();
 		return null;
 	}
-	const picked = verifiedCandidates[Math.floor(Math.random() * verifiedCandidates.length)];
-	const chosen = picked.raw;
-	const oppInfo = picked.info;
-	const opponentId = String(chosen.playerId);
-	const friendData = chosen.summaryFriendData ?? {};
-	const opponentName = String(chosen.playerName || oppInfo.username || friendData.username || "حریف آنلاین").trim();
-	const opponentRating = typeof chosen.playerRating === "number" ? Math.round(chosen.playerRating) : oppInfo.rating ?? (typeof friendData.rating === "number" ? Math.round(friendData.rating) : 1e3);
+	validTickets.sort((a, b) => {
+		const tDiff = (a.entity.createdAt ?? a.data.startedAt) - (b.entity.createdAt ?? b.data.startedAt);
+		if (tDiff !== 0) return tDiff;
+		return a.data.profileId.localeCompare(b.data.profileId);
+	});
+	const nowLocal = Date.now();
+	const visibleIds = new Set(validTickets.map((t) => t.data.profileId));
+	for (const knownId of Array.from(candidateFirstSeen.keys())) if (!visibleIds.has(knownId)) candidateFirstSeen.delete(knownId);
+	let picked = null;
+	for (const ticket of validTickets) {
+		const oppId = ticket.data.profileId;
+		if (myProfileId < oppId) {
+			picked = ticket;
+			break;
+		}
+		const firstSeen = candidateFirstSeen.get(oppId);
+		if (firstSeen === void 0) candidateFirstSeen.set(oppId, nowLocal);
+		else if (nowLocal - firstSeen >= INITIATOR_GRACE_MS) {
+			picked = ticket;
+			break;
+		}
+	}
+	if (!picked || isCancelled?.()) return null;
+	const opp = picked.data;
+	const opponentId = opp.profileId;
+	const opponentName = opp.username;
+	const opponentRating = opp.rating;
 	const creatorIsDiv = safeSide === "div";
 	const playerDiv = creatorIsDiv ? myProfileId : opponentId;
 	const playerLashkar = creatorIsDiv ? opponentId : myProfileId;
+	if (!playerDiv || !playerLashkar || playerDiv === playerLashkar) return null;
 	const playerDivName = creatorIsDiv ? player.username : opponentName;
 	const playerLashkarName = creatorIsDiv ? opponentName : player.username;
 	const playerDivRating = creatorIsDiv ? player.rating : opponentRating;
 	const playerLashkarRating = creatorIsDiv ? opponentRating : player.rating;
+	if (isCancelled?.()) return null;
+	const createdAtMs = getEstimatedServerNow();
 	const matchStateBlob = {
 		board_state: buildInitialOnlineBoardPayload(),
 		player_div: playerDiv,
@@ -42252,7 +42418,9 @@ async function tryMatchmakeAndCreateAsyncMatch(player, myProfileId, preferredSid
 		winner_id: null,
 		rating_applied: false,
 		rating_delta: null,
-		updated_at: (/* @__PURE__ */ new Date()).toISOString()
+		created_at: createdAtMs,
+		match_protocol: MATCH_PROTOCOL_VERSION,
+		updated_at: new Date(createdAtMs).toISOString()
 	};
 	const rawCreated = (await callAuthenticatedBrainCloud((w, cb) => {
 		w.brainCloudClient.asyncMatch.createMatchWithInitialTurn([{
@@ -42262,6 +42430,8 @@ async function tryMatchmakeAndCreateAsyncMatch(player, myProfileId, preferredSid
 			status: "playing",
 			turn: "lashkar",
 			move_count: 0,
+			created_at: createdAtMs,
+			match_protocol: MATCH_PROTOCOL_VERSION,
 			player_div: playerDiv,
 			player_lashkar: playerLashkar,
 			player_div_name: playerDivName,
@@ -42276,23 +42446,24 @@ async function tryMatchmakeAndCreateAsyncMatch(player, myProfileId, preferredSid
 		ownerId: rawCreated?.ownerId ?? myProfileId
 	});
 	if (!parsed) throw new Error("MATCH_CREATE_FAILED");
-	callAuthenticatedBrainCloud((w, cb) => {
-		w.brainCloudClient.matchMaking.disableMatchMaking(cb);
-	}).catch(() => {});
+	await clearOnlineSeekingState({
+		...player,
+		id: myProfileId
+	});
 	return {
 		match: parsed,
 		opponent: {
 			id: opponentId,
 			username: opponentName,
 			rating: opponentRating,
-			wins: oppInfo.wins ?? (typeof friendData.wins === "number" ? friendData.wins : 0),
-			losses: oppInfo.losses ?? (typeof friendData.losses === "number" ? friendData.losses : 0),
-			puzzles_solved: oppInfo.puzzlesSolved ?? (typeof friendData.puzzlesSolved === "number" ? friendData.puzzlesSolved : 0),
-			avatarId: oppInfo.avatarId ?? (typeof friendData.avatarId === "string" ? friendData.avatarId : void 0)
+			wins: opp.wins,
+			losses: opp.losses,
+			puzzles_solved: opp.puzzlesSolved,
+			avatarId: opp.avatarId
 		}
 	};
 }
-async function findOrCreateMatch(player, preferredSide) {
+async function findOrCreateMatch(player, preferredSide, options = {}) {
 	if (!isBrainCloudConfigured()) return {
 		ok: false,
 		offline: true,
@@ -42310,6 +42481,10 @@ async function findOrCreateMatch(player, preferredSide) {
 			offline: true,
 			error: "اتصال به بخش آنلاین در دسترس نیست."
 		};
+		if (options.isCancelled?.()) return {
+			ok: false,
+			error: "جستجو لغو شد."
+		};
 		const myProfileId = getBrainCloudProfileId() ?? player.id;
 		const cleanUsername = player.username.trim() || `مهمان_${myProfileId.slice(0, 4)}`;
 		const playerWithRole = {
@@ -42318,36 +42493,57 @@ async function findOrCreateMatch(player, preferredSide) {
 			username: cleanUsername,
 			preferredSide: safeSide
 		};
-		await callAuthenticatedBrainCloud((w, cb) => {
-			w.brainCloudClient.playerState.updateUserName(cleanUsername, cb);
-		}).catch(() => {});
-		await callAuthenticatedBrainCloud((w, cb) => {
-			w.brainCloudClient.playerState.updateAttributes({ preferredRole: safeSide }, false, cb);
-		});
-		await callAuthenticatedBrainCloud((w, cb) => {
-			w.brainCloudClient.playerState.updateSummaryFriendData({
-				username: cleanUsername,
-				avatarId: player.avatarId,
-				rating: player.rating,
-				wins: player.wins,
-				losses: player.losses,
-				puzzlesSolved: player.puzzlesSolved,
-				preferredRole: safeSide
-			}, cb);
-		}).catch(() => {});
-		await syncProfileEntityStats(playerWithRole).catch(() => {});
-		await callAuthenticatedBrainCloud((w, cb) => {
-			w.brainCloudClient.matchMaking.setPlayerRating(player.rating, cb);
-		});
-		await callAuthenticatedBrainCloud((w, cb) => {
-			w.brainCloudClient.matchMaking.enableMatchMaking(cb);
-		});
-		const existingIncoming = await findIncomingActiveMatch(myProfileId).catch(() => null);
-		if (existingIncoming) return {
-			ok: true,
-			data: existingIncoming
+		const searchStartedAt = await syncBrainCloudServerTime();
+		const seekingSessionId = createSearchSessionId();
+		if (options.isCancelled?.()) return {
+			ok: false,
+			error: "جستجو لغو شد."
 		};
-		const created = await tryMatchmakeAndCreateAsyncMatch(playerWithRole, myProfileId, safeSide);
+		await Promise.allSettled([
+			callAuthenticatedBrainCloud((w, cb) => {
+				w.brainCloudClient.playerState.updateUserName(cleanUsername, cb);
+			}),
+			callAuthenticatedBrainCloud((w, cb) => {
+				w.brainCloudClient.matchMaking.disableMatchMaking(cb);
+			}),
+			callAuthenticatedBrainCloud((w, cb) => {
+				w.brainCloudClient.playerState.updateAttributes({
+					preferredRole: safeSide,
+					seekingMatch: "false"
+				}, false, cb);
+			})
+		]);
+		if (options.isCancelled?.()) return {
+			ok: false,
+			error: "جستجو لغو شد."
+		};
+		const queueEntityId = await upsertQueueTicket(playerWithRole, myProfileId, safeSide, seekingSessionId, searchStartedAt, null);
+		if (options.isCancelled?.()) {
+			await clearOnlineSeekingState(playerWithRole);
+			return {
+				ok: false,
+				error: "جستجو لغو شد."
+			};
+		}
+		const existingIncoming = await findIncomingActiveMatch(myProfileId, {
+			expectedSide: safeSide,
+			minCreatedAt: searchStartedAt - MATCH_FRESHNESS_BUFFER_MS,
+			requireProtocol: MATCH_PROTOCOL_VERSION
+		}).catch(() => null);
+		if (existingIncoming) {
+			await clearOnlineSeekingState(playerWithRole);
+			return {
+				ok: true,
+				data: existingIncoming
+			};
+		}
+		const created = await tryMatchFromLiveQueue({
+			player: playerWithRole,
+			myProfileId,
+			preferredSide: safeSide,
+			candidateFirstSeen: /* @__PURE__ */ new Map(),
+			isCancelled: options.isCancelled
+		});
 		if (created) return {
 			ok: true,
 			data: created
@@ -42355,7 +42551,7 @@ async function findOrCreateMatch(player, preferredSide) {
 		return {
 			ok: true,
 			data: {
-				match: createWaitingMatchStub(playerWithRole, myProfileId, safeSide),
+				match: createWaitingMatchStub(playerWithRole, myProfileId, safeSide, seekingSessionId, searchStartedAt, queueEntityId),
 				opponent: null
 			}
 		};
@@ -42372,6 +42568,10 @@ function subscribeToMatch(match, myProfile, callbacks) {
 	let disposed = false;
 	let lastVersionKey = "";
 	let pollingBusy = false;
+	let currentQueueEntityId = match.queueEntityId ?? activeQueueEntityId;
+	const candidateFirstSeen = /* @__PURE__ */ new Map();
+	const seekingSessionId = match.seekingSessionId || createSearchSessionId();
+	const seekingStartedAt = match.seekingStartedAt ?? match.created_at ?? getEstimatedServerNow();
 	const emitIfChanged = (record, opponent) => {
 		if (disposed || !record) return;
 		const versionKey = `${record.id}:${record.status}:${record.version}:${record.turn}:${record.move_count}:${record.winner_id ?? ""}:${record.updated_at}`;
@@ -42389,18 +42589,34 @@ function subscribeToMatch(match, myProfile, callbacks) {
 		try {
 			const myProfileId = getBrainCloudProfileId() ?? myProfile.id;
 			if (match.status === "waiting" || match.id === "__braincloud_waiting__") {
-				const incoming = await findIncomingActiveMatch(myProfileId);
+				const myRegisteredSide = match.player_div === myProfileId ? "div" : match.player_lashkar === myProfileId ? "lashkar" : myProfile.preferredSide === "div" ? "div" : "lashkar";
+				const playerWithRole = {
+					...myProfile,
+					id: myProfileId,
+					preferredSide: myRegisteredSide
+				};
+				currentQueueEntityId = await upsertQueueTicket(playerWithRole, myProfileId, myRegisteredSide, seekingSessionId, seekingStartedAt, currentQueueEntityId).catch(() => currentQueueEntityId);
+				if (disposed) return;
+				const incoming = await findIncomingActiveMatch(myProfileId, {
+					expectedSide: myRegisteredSide,
+					minCreatedAt: seekingStartedAt - MATCH_FRESHNESS_BUFFER_MS,
+					requireProtocol: MATCH_PROTOCOL_VERSION
+				});
 				if (incoming) {
+					if (disposed) return;
+					await clearOnlineSeekingState(playerWithRole);
 					callbacks.onConnectionState?.("connected");
 					emitIfChanged(incoming.match, incoming.opponent);
 					return;
 				}
-				const myRegisteredSide = match.player_div === myProfileId ? "div" : match.player_lashkar === myProfileId ? "lashkar" : myProfile.preferredSide === "div" ? "div" : "lashkar";
-				const created = await tryMatchmakeAndCreateAsyncMatch({
-					...myProfile,
-					id: myProfileId,
-					preferredSide: myRegisteredSide
-				}, myProfileId, myRegisteredSide);
+				if (disposed) return;
+				const created = await tryMatchFromLiveQueue({
+					player: playerWithRole,
+					myProfileId,
+					preferredSide: myRegisteredSide,
+					candidateFirstSeen,
+					isCancelled: () => disposed
+				});
 				if (created) {
 					callbacks.onConnectionState?.("connected");
 					emitIfChanged(created.match, created.opponent);
@@ -42485,6 +42701,8 @@ async function submitMove(params) {
 		winner_id: winnerId,
 		rating_applied: ratingApplied,
 		rating_delta: ratingDelta,
+		created_at: match.created_at,
+		match_protocol: match.match_protocol ?? MATCH_PROTOCOL_VERSION,
 		updated_at: (/* @__PURE__ */ new Date()).toISOString()
 	};
 	const nextPlayerId = nextState.turn === "div" ? match.player_div : match.player_lashkar;
@@ -42494,6 +42712,8 @@ async function submitMove(params) {
 		move_count: nextMatchState.move_count,
 		winner_id: winnerId,
 		rating_delta: ratingDelta,
+		created_at: match.created_at,
+		match_protocol: match.match_protocol ?? MATCH_PROTOCOL_VERSION,
 		player_div: match.player_div,
 		player_lashkar: match.player_lashkar,
 		player_div_name: match.player_div_name,
@@ -42568,9 +42788,10 @@ async function leaveOrForfeitMatch(match, player, currentStatus) {
 	const myProfileId = getBrainCloudProfileId() ?? player.id;
 	try {
 		if (currentStatus === "waiting" || !match || match.id === "__braincloud_waiting__") {
-			await callAuthenticatedBrainCloud((w, cb) => {
-				w.brainCloudClient.matchMaking.disableMatchMaking(cb);
-			}).catch(() => {});
+			await clearOnlineSeekingState({
+				...player,
+				id: myProfileId
+			});
 			return {
 				ok: true,
 				data: null
@@ -44115,8 +44336,18 @@ function getBuildVersionCode() {
 	const value = 215;
 	return Number.isFinite(value) ? value : 215;
 }
+function normalizeGithubRepo(raw) {
+	const trimmed = raw.trim();
+	if (!trimmed) return "";
+	const repoPrefixMatch = trimmed.match(/^repo:([A-Za-z0-9_.-]+)(?:@\d+)?\/([A-Za-z0-9_.-]+)(?:@\d+)?$/i);
+	if (repoPrefixMatch) return `${repoPrefixMatch[1]}/${repoPrefixMatch[2]}`;
+	const match = trimmed.match(/(?:github\.com\/)?([A-Za-z0-9_.-]+)(?:@\d+)?\/([A-Za-z0-9_.-]+?)(?:@\d+)?(?:\.git|\/)?$/i);
+	return match ? `${match[1]}/${match[2]}` : "";
+}
 function getConfiguredGithubRepo() {
-	return "";
+	const fromDefine = normalizeGithubRepo("saeedjmza/Div-o-lashkar");
+	const fromEnv = normalizeGithubRepo("repo:saeedjmza@348775394/Div-o-lashkar@1500625612");
+	return fromDefine || fromEnv;
 }
 async function getCurrentAppVersion() {
 	if (isNativeAndroidApp()) try {
@@ -44158,34 +44389,63 @@ function formatBytesToMB(bytes) {
 	if (!bytes || bytes <= 0) return "";
 	return `${(bytes / 1048576).toFixed(1)} مگابایت`;
 }
+function extractSemver(tagName, title) {
+	const fromTag = tagName.trim().match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+	if (fromTag?.[1]) return fromTag[1];
+	const fromTitle = title.trim().match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+	if (fromTitle?.[1]) return fromTitle[1];
+	return tagName.replace(/^v/i, "").split("-")[0].trim() || tagName;
+}
+function mapGithubRelease(data, repo) {
+	const tagName = (data.tag_name || "").trim();
+	const title = (data.name || tagName).trim();
+	const version = extractSemver(tagName, title);
+	const apkAsset = (data.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
+	return {
+		version,
+		tagName,
+		title: title || version,
+		notes: (data.body || "").trim(),
+		publishedAt: data.published_at,
+		htmlUrl: data.html_url || `https://github.com/${repo}/releases`,
+		apkUrl: apkAsset?.browser_download_url,
+		apkName: apkAsset?.name,
+		apkSizeBytes: apkAsset?.size
+	};
+}
 async function fetchLatestGithubRelease(repo) {
 	const controller = new AbortController();
 	const timeoutId = window.setTimeout(() => controller.abort(), 1e4);
 	try {
-		const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+		const headers = { Accept: "application/vnd.github+json" };
+		const latestRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
 			method: "GET",
-			headers: { Accept: "application/vnd.github+json" },
+			headers,
 			cache: "no-store",
 			signal: controller.signal
 		});
-		if (res.status === 404) throw new Error("RELEASE_NOT_FOUND");
-		if (res.status === 403 || res.status === 429) throw new Error("RATE_LIMITED");
-		if (!res.ok) throw new Error(`HTTP_${res.status}`);
-		const data = await res.json();
-		const tagName = (data.tag_name || "").trim();
-		const version = tagName.replace(/^v/i, "").split("-")[0].trim() || tagName;
-		const apkAsset = (data.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
-		return {
-			version,
-			tagName,
-			title: (data.name || tagName || version).trim(),
-			notes: (data.body || "").trim(),
-			publishedAt: data.published_at,
-			htmlUrl: data.html_url || `https://github.com/${repo}/releases`,
-			apkUrl: apkAsset?.browser_download_url,
-			apkName: apkAsset?.name,
-			apkSizeBytes: apkAsset?.size
-		};
+		if (latestRes.ok) return mapGithubRelease(await latestRes.json(), repo);
+		if (latestRes.status === 403 || latestRes.status === 429) throw new Error("RATE_LIMITED");
+		if (latestRes.status === 404) {
+			const listRes = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, {
+				method: "GET",
+				headers,
+				cache: "no-store",
+				signal: controller.signal
+			});
+			if (listRes.status === 403 || listRes.status === 429) throw new Error("RATE_LIMITED");
+			if (!listRes.ok) throw new Error("RELEASE_NOT_FOUND");
+			const list = await listRes.json();
+			const candidates = (Array.isArray(list) ? list : []).filter((r) => !r.draft).map((r) => mapGithubRelease(r, repo));
+			if (candidates.length === 0) throw new Error("RELEASE_NOT_FOUND");
+			candidates.sort((a, b) => {
+				if (isVersionNewer(a.version, b.version)) return -1;
+				if (isVersionNewer(b.version, a.version)) return 1;
+				return 0;
+			});
+			return candidates[0];
+		}
+		throw new Error(`HTTP_${latestRes.status}`);
 	} finally {
 		window.clearTimeout(timeoutId);
 	}
@@ -44255,21 +44515,14 @@ async function checkForAppUpdate(options) {
 			currentVersion
 		};
 	}
-	if (!repo) {
-		if (isNativeAndroidApp()) return {
-			status: "unconfigured",
-			currentVersion,
-			message: "آدرس مخزن گیتهاب برای بررسی خودکار آپدیت در این بیلد تنظیم نشده است. با ساخت نسخه جدید از طریق GitHub Actions این اطلاعات به‌صورت خودکار ثبت می‌شود."
-		};
-		return {
-			status: "up-to-date",
-			currentVersion,
-			message: "شما از آخرین نسخه تحت وب «دیو و لشکر» استفاده می‌کنید."
-		};
-	}
+	if (!repo) return {
+		status: "unconfigured",
+		currentVersion,
+		message: isNativeAndroidApp() ? "آدرس مخزن گیتهاب برای بررسی خودکار آپدیت در این بیلد تنظیم نشده است. با ساخت نسخه جدید از طریق GitHub Actions این اطلاعات به‌صورت خودکار ثبت می‌شود." : "آدرس مخزن گیتهاب (VITE_GITHUB_REPO) در این محیط تنظیم نشده است، بنابراین امکان مقایسه با آخرین Release گیتهاب وجود ندارد."
+	};
 	try {
 		const release = await fetchLatestGithubRelease(repo);
-		if (isVersionNewer(release.version, currentVersion) && (!isNativeAndroidApp() || release.apkUrl)) return {
+		if (isVersionNewer(release.version, currentVersion)) return {
 			status: "update-available",
 			channel: isNativeAndroidApp() ? "android-apk" : "pwa",
 			currentVersion,
@@ -46222,6 +46475,12 @@ var UpdateModal = ({ isOpen, isChecking, result, onCheckAgain, onClose }) => {
 							rel: "noopener noreferrer",
 							className: "w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-800 hover:bg-teal-900 text-white font-bold text-sm shadow-sm transition-all",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Download, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "دریافت فایل نصب اندروید (APK)" })]
+						}) : release && !release.apkUrl ? /* @__PURE__ */ import_jsx_runtime.jsxs("a", {
+							href: release.htmlUrl,
+							target: "_blank",
+							rel: "noopener noreferrer",
+							className: "w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-800 hover:bg-teal-900 text-white font-bold text-sm shadow-sm transition-all",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(ExternalLink, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "مشاهده نسخه جدید در گیتهاب" })]
 						}) : /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 							type: "button",
 							disabled: installPhase === "installing",
@@ -46394,6 +46653,8 @@ function App() {
 	const onlineProfileSyncedMatchIdRef = import_react.useRef(null);
 	const isAutoSyncingRef = import_react.useRef(false);
 	const player1NameRef = import_react.useRef(player1Name);
+	const searchTokenRef = import_react.useRef(0);
+	const onlineLobbyPhaseRef = import_react.useRef(onlineLobbyPhase);
 	import_react.useEffect(() => {
 		profileRef.current = profile;
 	}, [profile]);
@@ -46409,8 +46670,22 @@ function App() {
 	import_react.useEffect(() => {
 		onlineOpponentRef.current = onlineOpponent;
 	}, [onlineOpponent]);
+	import_react.useEffect(() => {
+		onlineLobbyPhaseRef.current = onlineLobbyPhase;
+	}, [onlineLobbyPhase]);
+	import_react.useEffect(() => {
+		const handleUnloadCleanup = () => {
+			if (onlineLobbyPhaseRef.current === "searching" || onlineLobbyPhaseRef.current === "waiting" || onlineMatchRef.current?.status === "waiting") clearOnlineSeekingStateBestEffort(profileRef.current);
+		};
+		window.addEventListener("pagehide", handleUnloadCleanup);
+		window.addEventListener("beforeunload", handleUnloadCleanup);
+		return () => {
+			window.removeEventListener("pagehide", handleUnloadCleanup);
+			window.removeEventListener("beforeunload", handleUnloadCleanup);
+		};
+	}, []);
 	const silentBackgroundSync = import_react.useCallback(async (targetProfile, targetRecords) => {
-		if (!isBrainCloudConfigured() || !isNetworkOnline() || isAutoSyncingRef.current) return;
+		if (!isBrainCloudConfigured() || !isNetworkOnline() || isAutoSyncingRef.current || onlineLobbyPhaseRef.current === "searching" || onlineLobbyPhaseRef.current === "waiting") return;
 		const effectiveUsername = targetProfile.username.trim() || player1NameRef.current.trim() || `مهمان_${targetProfile.id.slice(0, 4)}`;
 		isAutoSyncingRef.current = true;
 		setIsProfileSyncing(true);
@@ -46502,8 +46777,8 @@ function App() {
 	const isBoardLockedForOnline = mode === "online" && (!isMyOnlineTurn || isSubmittingOnlineMove);
 	const lashkarName = import_react.useMemo(() => {
 		if (mode === "online") {
-			if (myOnlineSide === "lashkar") return profile.username.trim() || "شما";
-			return onlineOpponent?.username || "حریف آنلاین";
+			if (myOnlineSide === "lashkar") return profile.username.trim() || onlineMatch?.player_lashkar_name || "شما";
+			return onlineOpponent?.username || onlineMatch?.player_lashkar_name || "حریف آنلاین";
 		}
 		if (mode === "stages") return player1Name.trim() || "شما";
 		if (mode === "ai") {
@@ -46518,6 +46793,7 @@ function App() {
 		myOnlineSide,
 		profile.username,
 		onlineOpponent,
+		onlineMatch?.player_lashkar_name,
 		humanSide,
 		difficulty,
 		player1Name,
@@ -46526,8 +46802,8 @@ function App() {
 	]);
 	const divName = import_react.useMemo(() => {
 		if (mode === "online") {
-			if (myOnlineSide === "div") return profile.username.trim() || "شما";
-			return onlineOpponent?.username || "حریف آنلاین";
+			if (myOnlineSide === "div") return profile.username.trim() || onlineMatch?.player_div_name || "شما";
+			return onlineOpponent?.username || onlineMatch?.player_div_name || "حریف آنلاین";
 		}
 		if (mode === "stages") return "مدافع مرحله";
 		if (mode === "ai") {
@@ -46542,6 +46818,7 @@ function App() {
 		myOnlineSide,
 		profile.username,
 		onlineOpponent,
+		onlineMatch?.player_div_name,
 		humanSide,
 		difficulty,
 		player1Name,
@@ -46714,7 +46991,7 @@ function App() {
 		if (onlineProfileSyncedMatchIdRef.current === finishedMatch.id) return;
 		onlineProfileSyncedMatchIdRef.current = finishedMatch.id;
 		const deltaObj = finishedMatch.rating_delta;
-		const pid = profileRef.current.id;
+		const pid = getBrainCloudProfileId() ?? profileRef.current.id;
 		const isWinner = deltaObj?.winner_id === pid || finishedMatch.winner_id === pid;
 		const isLoser = deltaObj?.loser_id === pid || Boolean(finishedMatch.winner_id) && finishedMatch.winner_id !== pid;
 		if (deltaObj && (isWinner || isLoser)) {
@@ -46778,7 +47055,8 @@ function App() {
 				setOnlineMatch(updated);
 				if (updatedOpponent) setOnlineOpponent(updatedOpponent);
 				else {
-					const opponentId = updated.player_div === profileRef.current.id ? updated.player_lashkar : updated.player_div;
+					const myBcId = getBrainCloudProfileId() ?? profileRef.current.id;
+					const opponentId = updated.player_div === myBcId ? updated.player_lashkar : updated.player_div;
 					if (opponentId && (!onlineOpponentRef.current || onlineOpponentRef.current.id !== opponentId)) fetchPlayerSummary(opponentId).then((opp) => {
 						if (opp) setOnlineOpponent(opp);
 					});
@@ -46848,6 +47126,8 @@ function App() {
 		};
 		persistPlayerProfile(activeProfile);
 		setProfile(activeProfile);
+		const requestToken = ++searchTokenRef.current;
+		const isCancelled = () => searchTokenRef.current !== requestToken;
 		const desiredName = (usernameOverride ?? activeProfile.username).trim();
 		if (!desiredName || usernameOverride !== void 0) {
 			setOnlineLobbyPhase("searching");
@@ -46856,6 +47136,7 @@ function App() {
 				records: recordsRef.current,
 				requireUsernameForRemote: true
 			});
+			if (isCancelled()) return;
 			const syncedWithSide = {
 				...syncRes.profile,
 				preferredSide: chosenSide
@@ -46872,7 +47153,8 @@ function App() {
 			activeProfile = syncedWithSide;
 		}
 		setOnlineLobbyPhase("searching");
-		const result = await findOrCreateMatch(activeProfile, chosenSide);
+		const result = await findOrCreateMatch(activeProfile, chosenSide, { isCancelled });
+		if (isCancelled()) return;
 		if (!result.ok || !result.data) {
 			setOnlineLobbyPhase(result.offline ? "offline" : "error");
 			setOnlineLobbyError(result.error ?? "جستجوی حریف آنلاین با خطا مواجه شد؛ دوباره تلاش کنید.");
@@ -46883,7 +47165,8 @@ function App() {
 		if (bcProfileId && bcProfileId !== profileRef.current.id) {
 			const syncedIdProfile = {
 				...activeProfile,
-				id: bcProfileId
+				id: bcProfileId,
+				preferredSide: chosenSide
 			};
 			persistPlayerProfile(syncedIdProfile);
 			setProfile(syncedIdProfile);
@@ -46941,12 +47224,14 @@ function App() {
 		handleStartOnlineSearch(void 0, preferredSide);
 	}, [handleStartOnlineSearch, selectedOnlineSide]);
 	const handleCancelOnlineSearch = import_react.useCallback(async () => {
-		await leaveOrForfeitMatch(onlineMatchRef.current, profileRef.current, "waiting");
+		searchTokenRef.current += 1;
+		const waitingMatch = onlineMatchRef.current;
 		setOnlineMatch(null);
 		setOnlineOpponent(null);
 		setOnlineLobbyOpen(false);
 		setOnlineLobbyPhase("idle");
 		setOnlineLobbyError(null);
+		await leaveOrForfeitMatch(waitingMatch, profileRef.current, "waiting");
 	}, []);
 	const handleStartMatch = import_react.useCallback(() => {
 		setOnlineMatch(null);
@@ -47358,19 +47643,22 @@ function App() {
 		const deltaObj = onlineMatch.rating_delta;
 		let ratingDelta;
 		let myNewRating = profile.rating;
+		const myBcId = getBrainCloudProfileId() ?? profile.id;
 		if (deltaObj) {
-			if (deltaObj.winner_id === profile.id) {
+			if (deltaObj.winner_id === myBcId) {
 				ratingDelta = deltaObj.winner_delta;
 				myNewRating = deltaObj.winner_rating ?? profile.rating;
-			} else if (deltaObj.loser_id === profile.id) {
+			} else if (deltaObj.loser_id === myBcId) {
 				ratingDelta = deltaObj.loser_delta;
 				myNewRating = deltaObj.loser_rating ?? profile.rating;
 			}
 		}
+		const fallbackOpponentName = myOnlineSide === "div" ? onlineMatch.player_lashkar_name : onlineMatch.player_div_name;
+		const fallbackOpponentRating = myOnlineSide === "div" ? onlineMatch.player_lashkar_rating : onlineMatch.player_div_rating;
 		return {
 			mySide: myOnlineSide,
-			opponentName: onlineOpponent?.username || "حریف آنلاین",
-			opponentRating: onlineOpponent?.rating ?? 1e3,
+			opponentName: onlineOpponent?.username || fallbackOpponentName || "حریف آنلاین",
+			opponentRating: onlineOpponent?.rating ?? fallbackOpponentRating ?? 1e3,
 			myNewRating,
 			ratingDelta,
 			isWinner,
