@@ -81,7 +81,11 @@ export default defineConfig(() => {
           navigateFallback: '/index.html',
         },
         devOptions: {
-          enabled: true,
+          // Disabled in dev because vite-plugin-pwa calls import.meta.hot.send()
+          // synchronously on load, which throws SendBeforeConnectError in Vite 8
+          // (especially when HMR is disabled or hasn't connected yet).
+          // Production builds (`npm run build`) still generate the full PWA SW.
+          enabled: false,
           type: 'module',
         },
       }),

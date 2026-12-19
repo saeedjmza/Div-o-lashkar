@@ -8,7 +8,7 @@ export const RulesPanel: React.FC = () => {
           راهنمای قوانین بازی
         </h2>
         <p className="mt-1 text-xs text-stone-600">
-          دستورالعمل کامل چیدمان، حرکت مهره‌ها و شرایط پیروزی
+          دستورالعمل کامل قوانین، حالت‌های بازی، امتیازدهی و جدول رتبه‌بندی
         </p>
       </div>
 
@@ -44,6 +44,38 @@ export const RulesPanel: React.FC = () => {
               <strong className="text-red-900">برد دیو:</strong> تعداد کل مهره‌های لشکر به کمتر از ۱۰ مهره برسد و دیگر توان محاصره دیوها را نداشته باشند.
             </li>
           </ul>
+        </div>
+
+        <div className="py-3.5">
+          <h3 className="font-bold text-teal-900 mb-1">۵. حالت‌های بازی و انتخاب نقش آنلاین</h3>
+          <ul className="space-y-1.5 text-stone-700">
+            <li>
+              <strong className="text-stone-900">تک‌نفره هوشمند:</strong> رقابت با هوش مصنوعی در سه سطح آسان، متوسط و سخت.
+            </li>
+            <li>
+              <strong className="text-stone-900">دونفره محلی:</strong> بازی دو بازیکن روی یک گوشی یا تبلت.
+            </li>
+            <li>
+              <strong className="text-stone-900">بازی مرحله‌ای (۵۰ معما):</strong> حل معماهای محاصره دیوها در ۵ سطح دشواری با راهنمایی هر مرحله.
+            </li>
+            <li>
+              <strong className="text-stone-900">بازی آنلاین نوبتی:</strong> از مسیر «شروع بازی ← بازی آنلاین» وارد شوید، نقش دلخواه خود («لشکر» یا «دیو») را انتخاب و ثبت کنید تا حریف به‌طور تصادفی از نقش مقابل انتخاب شود.
+            </li>
+          </ul>
+        </div>
+
+        <div className="py-3.5">
+          <h3 className="font-bold text-amber-900 mb-1">۶. امتیازدهی، زمان و ستاره‌ها</h3>
+          <p className="text-stone-700">
+            هرچه بازی را با <strong className="font-semibold text-stone-900">حرکت کمتر</strong> و <strong className="font-semibold text-stone-900">زمان کوتاه‌تر</strong> به پایان برسانید، امتیاز بالاتری ثبت می‌شود. در بازی مرحله‌ای، بر اساس سقف حرکت و بهینگی حل معما <strong className="font-semibold text-stone-900">۱ تا ۳ ستاره</strong> دریافت می‌کنید؛ در حالت‌های رقابتی هم درجه سختی هوش مصنوعی و تعداد لشکر باقی‌مانده در امتیاز لحاظ می‌شوند.
+          </p>
+        </div>
+
+        <div className="py-3.5">
+          <h3 className="font-bold text-stone-900 mb-1">۷. پروفایل، جدول‌های سه‌گانه و همگام‌سازی خودکار</h3>
+          <p className="text-stone-700">
+            تمامی حالت‌های تک‌نفره، دونفره و مرحله‌ای به‌صورت <strong className="font-semibold text-stone-900">کاملاً آفلاین</strong> روی دستگاه ذخیره می‌شوند و می‌توانید از ۱۵ آواتار محلی در پروفایل خود استفاده کنید. هنگام اتصال به اینترنت، امتیازات در <strong className="font-semibold text-stone-900">۳ جدول جهانی جداگانه</strong> (بازی مرحله‌ای، رکوردهای تک‌نفره و رتبه‌بندی آنلاین Elo) به‌طور <strong className="font-semibold text-stone-900">خودکار</strong> با سرور brainCloud همگام‌سازی می‌شوند؛ در صورت ثبت نکردن نام کاربری نیز یک نام مهمان موقت در نظر گرفته می‌شود.
+          </p>
         </div>
 
         <div className="pt-3.5 text-xs text-stone-600 flex items-center justify-between">
