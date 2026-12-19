@@ -23,6 +23,7 @@ interface ProfileModalProps {
     text: string;
     suggestions?: string[];
   } | null;
+  appVersion?: string;
   hasUpdateAvailable?: boolean;
   onCheckUpdates?: () => void;
   onClose: () => void;
@@ -36,6 +37,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   records,
   isSyncing,
   feedback,
+  appVersion,
   hasUpdateAvailable = false,
   onCheckUpdates,
   onClose,
@@ -261,7 +263,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   )}
                 </span>
                 <span className="text-[11px] text-teal-800/85 tabular-nums">
-                  نسخه {getBuildVersion().replace(/\d/g, (d) => toPersianNumber(Number(d)))}
+                  نسخه{' '}
+                  <span dir="ltr" className="inline-block">
+                    {(appVersion || getBuildVersion()).replace(/\d/g, (d) =>
+                      toPersianNumber(Number(d))
+                    )}
+                  </span>
                 </span>
               </button>
             )}

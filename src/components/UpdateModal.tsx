@@ -171,7 +171,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   به‌روزرسانی برنامه
                 </h2>
                 <p className="text-[11px] text-amber-100/80 tabular-nums">
-                  نسخه فعلی: {currentVersionLabel}
+                  نسخه فعلی:{' '}
+                  <span dir="ltr" className="inline-block">
+                    {currentVersionLabel}
+                  </span>
                 </p>
               </div>
             </div>
@@ -248,7 +251,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <div className="rounded-2xl bg-teal-50/85 border border-teal-700/25 p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-bold text-teal-950">
-                    {release ? `نسخه جدید ${newVersionLabel} آماده است` : 'نسخه جدید وب آماده است'}
+                    {release ? (
+                      <>
+                        نسخه جدید{' '}
+                        <span dir="ltr" className="inline-block tabular-nums">
+                          {newVersionLabel}
+                        </span>{' '}
+                        آماده است
+                      </>
+                    ) : (
+                      'نسخه جدید وب آماده است'
+                    )}
                   </span>
                   {release?.apkSizeBytes ? (
                     <span className="text-[11px] font-semibold text-teal-900 bg-white/80 px-2 py-0.5 rounded-lg border border-teal-700/20 shrink-0 tabular-nums">

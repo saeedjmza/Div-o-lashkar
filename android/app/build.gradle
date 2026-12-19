@@ -1,7 +1,7 @@
 apply plugin: 'com.android.application'
 
-def parsedVersionCode = project.hasProperty('APP_VERSION_CODE') ? project.property('APP_VERSION_CODE').toInteger() : 2
-def parsedVersionName = project.hasProperty('APP_VERSION_NAME') ? project.property('APP_VERSION_NAME').toString() : "1.1"
+def parsedVersionCode = project.hasProperty('APP_VERSION_CODE') ? project.property('APP_VERSION_CODE').toInteger() : 215
+def parsedVersionName = project.hasProperty('APP_VERSION_NAME') ? project.property('APP_VERSION_NAME').toString() : "1.1.15"
 
 def localDebugKeystore = file('debug.keystore')
 def encodedDebugKeystore = file('debug-signing.b64')

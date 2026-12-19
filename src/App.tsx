@@ -34,7 +34,12 @@ import { SetupStep, SetupWizard } from './components/SetupWizard';
 import { StageSelectView } from './components/StageSelectView';
 import { UpdateModal } from './components/UpdateModal';
 import { ZavarehBackdrop } from './components/ZavarehBackdrop';
-import { UpdateCheckResult, checkForAppUpdate } from './services/appUpdater';
+import {
+  UpdateCheckResult,
+  checkForAppUpdate,
+  getBuildVersion,
+  getCurrentAppVersion,
+} from './services/appUpdater';
 import {
   applyMove,
   chooseAIMove,
@@ -193,6 +198,7 @@ export default function App() {
   const [onlineMoveError, setOnlineMoveError] = useState<string | null>(null);
 
   // In-app update checker state
+  const [appVersion, setAppVersion] = useState<string>(() => getBuildVersion());
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
@@ -254,6 +260,19 @@ export default function App() {
     },
     []
   );
+
+  // Resolve real installed Android/build version once on startup
+  useEffect(() => {
+    let active = true;
+    void getCurrentAppVersion().then((info) => {
+      if (active && info.versionName) {
+        setAppVersion(info.versionName);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Automatic background sync on app launch, reconnect, and returning to foreground
   useEffect(() => {
@@ -1377,6 +1396,7 @@ export default function App() {
       records={records}
       isSyncing={isProfileSyncing}
       feedback={profileFeedback}
+      appVersion={appVersion}
       hasUpdateAvailable={hasUpdateAvailable}
       onCheckUpdates={() => void handleCheckForUpdates()}
       onClose={() => setIsProfileOpen(false)}
@@ -1514,6 +1534,7 @@ export default function App() {
             setLeaderboardState({ open: true, tab: 'stages' })
           }
           onOpenStages={handleOpenStageList}
+          appVersion={appVersion}
           hasUpdateAvailable={hasUpdateAvailable}
           onCheckUpdates={() => void handleCheckForUpdates()}
           onStartGame={handleStartMatch}

@@ -80,13 +80,22 @@ export function isNativeAndroidApp(): boolean {
 }
 
 export function getBuildVersion(): string {
-  const value = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
-  return value || '1.1.0';
+  const fromEnv =
+    typeof import.meta.env?.VITE_APP_VERSION === 'string'
+      ? import.meta.env.VITE_APP_VERSION.trim()
+      : '';
+  const fromDefine = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
+  return fromEnv || fromDefine || '1.1.15';
 }
 
 export function getBuildVersionCode(): number {
-  const value = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 2;
-  return Number.isFinite(value) ? value : 2;
+  const fromEnv =
+    typeof import.meta.env?.VITE_APP_VERSION_CODE === 'string'
+      ? Number.parseInt(import.meta.env.VITE_APP_VERSION_CODE, 10)
+      : NaN;
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  const value = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 215;
+  return Number.isFinite(value) ? value : 215;
 }
 
 export function getConfiguredGithubRepo(): string {

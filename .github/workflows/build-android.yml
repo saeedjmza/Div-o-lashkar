@@ -82,6 +82,10 @@ jobs:
           VERSION_NAME="1.1.${GITHUB_RUN_NUMBER:-1}"
           echo "APP_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "VITE_APP_VERSION=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "VITE_APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "VITE_GITHUB_REPO=${GITHUB_REPOSITORY}" >> "$GITHUB_ENV"
+          echo "Prepared release version: ${VERSION_NAME} (versionCode=${VERSION_CODE}, repo=${GITHUB_REPOSITORY})"
 
       - name: Build offline and online-ready web bundle
         env:
@@ -92,7 +96,10 @@ jobs:
           VITE_APP_VERSION: ${{ env.APP_VERSION_NAME }}
           VITE_APP_VERSION_CODE: ${{ env.APP_VERSION_CODE }}
           VITE_GITHUB_REPO: ${{ github.repository }}
-        run: npm run build
+        run: |
+          npm run build
+          grep -rl "${APP_VERSION_NAME}" dist/assets/*.js >/dev/null
+          echo "Verified dist bundle embeds version ${APP_VERSION_NAME}"
 
       - name: Sync Capacitor Android assets
         run: npx cap sync android

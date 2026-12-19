@@ -6,11 +6,27 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const pkgVersion = (() => {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
+        version?: string;
+      };
+      return pkg.version?.trim() || '1.1.15';
+    } catch {
+      return '1.1.15';
+    }
+  })();
+
   return {
     define: {
-      __APP_VERSION__: JSON.stringify((process.env.VITE_APP_VERSION || '1.1.0').trim()),
+      __APP_VERSION__: JSON.stringify(
+        (process.env.VITE_APP_VERSION || process.env.APP_VERSION_NAME || pkgVersion).trim()
+      ),
       __APP_VERSION_CODE__: JSON.stringify(
-        Number.parseInt(process.env.VITE_APP_VERSION_CODE || '2', 10) || 2
+        Number.parseInt(
+          process.env.VITE_APP_VERSION_CODE || process.env.APP_VERSION_CODE || '215',
+          10
+        ) || 215
       ),
       __GITHUB_REPO__: JSON.stringify((process.env.VITE_GITHUB_REPO || '').trim()),
     },

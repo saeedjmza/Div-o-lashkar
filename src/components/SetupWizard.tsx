@@ -52,6 +52,7 @@ interface SetupWizardProps {
   onOpenAboutZavareh: () => void;
   onOpenLeaderboard: () => void;
   onOpenStages: () => void;
+  appVersion?: string;
   hasUpdateAvailable?: boolean;
   onCheckUpdates?: () => void;
   onStartGame: () => void;
@@ -105,6 +106,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   onOpenAboutZavareh,
   onOpenLeaderboard,
   onOpenStages,
+  appVersion,
   hasUpdateAvailable = false,
   onCheckUpdates,
   onStartGame,
@@ -273,7 +275,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   <RefreshCw className="w-3 h-3 shrink-0" />
                   <span>
                     بررسی به‌روزرسانی · نسخه{' '}
-                    {getBuildVersion().replace(/\d/g, (d) => toPersianNumber(Number(d)))}
+                    <span dir="ltr" className="inline-block tabular-nums">
+                      {(appVersion || getBuildVersion()).replace(/\d/g, (d) =>
+                        toPersianNumber(Number(d))
+                      )}
+                    </span>
                   </span>
                   {hasUpdateAvailable && (
                     <span
