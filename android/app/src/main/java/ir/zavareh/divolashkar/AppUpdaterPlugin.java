@@ -7,6 +7,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -38,6 +39,21 @@ public class AppUpdaterPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Could not read installed app info: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void getDeviceId(PluginCall call) {
+        try {
+            String androidId = Settings.Secure.getString(
+                getContext().getContentResolver(),
+                Settings.Secure.ANDROID_ID
+            );
+            JSObject ret = new JSObject();
+            ret.put("deviceId", androidId != null ? androidId.trim() : "");
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not read Android ID: " + e.getMessage(), e);
         }
     }
 

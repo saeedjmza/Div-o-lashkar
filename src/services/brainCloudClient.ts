@@ -1,4 +1,5 @@
 import { BrainCloudWrapper } from '@braincloud/client';
+import { getAndroidDeviceId } from './appUpdater';
 
 const DEFAULT_SERVER_URL = 'https://api.braincloudservers.com/dispatcherv2';
 const DEFAULT_APP_VERSION = '1.0.0';
@@ -239,6 +240,34 @@ export async function ensureBrainCloudAuthenticated(
 
   authInFlight = (async () => {
     try {
+      const androidDeviceId = await getAndroidDeviceId();
+      if (androidDeviceId) {
+        const storedAnonId = wrapper.getStoredAnonymousId?.() || '';
+        const storedProfileId = wrapper.getStoredProfileId?.() || '';
+        const profileIdToUse = storedAnonId === androidDeviceId ? storedProfileId : '';
+
+        wrapper.setStoredAnonymousId?.(androidDeviceId);
+        wrapper.setStoredProfileId?.(profileIdToUse);
+        // Bypass BrainCloudWrapper._initializeIdentity so it never overwrites androidDeviceId with a random UUID when profileId is empty.
+        wrapper.brainCloudClient.initializeIdentity(profileIdToUse, androidDeviceId);
+
+        const authRes = await callBrainCloud((cb) => {
+          wrapper.brainCloudClient.authentication.authenticateAnonymous(true, cb);
+        }, NETWORK_TIMEOUT_MS);
+
+        const returnedProfileId =
+          typeof authRes.data?.profileId === 'string' ? authRes.data.profileId.trim() : '';
+        const returnedSessionId =
+          typeof authRes.data?.sessionId === 'string' ? authRes.data.sessionId.trim() : '';
+        if (returnedProfileId) {
+          wrapper.setStoredProfileId?.(returnedProfileId);
+        }
+        if (returnedSessionId) {
+          wrapper.setStoredSessionId?.(returnedSessionId);
+        }
+        return wrapper;
+      }
+
       await callBrainCloud((cb) => {
         wrapper.authenticateAnonymous(cb);
       }, NETWORK_TIMEOUT_MS);

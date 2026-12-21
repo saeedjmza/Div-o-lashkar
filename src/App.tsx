@@ -40,6 +40,7 @@ import {
   exitNativeApp,
   getBuildVersion,
   getCurrentAppVersion,
+  isNativeAndroidApp,
 } from './services/appUpdater';
 import {
   advancePositionCounts,
@@ -287,9 +288,7 @@ export default function App() {
         return;
       }
       const effectiveUsername =
-        targetProfile.username.trim() ||
-        player1NameRef.current.trim() ||
-        `مهمان_${targetProfile.id.slice(0, 4)}`;
+        targetProfile.username.trim() || player1NameRef.current.trim();
 
       isAutoSyncingRef.current = true;
       setIsProfileSyncing(true);
@@ -297,9 +296,17 @@ export default function App() {
         const res = await saveAndSyncPlayerProfile(targetProfile, {
           username: effectiveUsername,
           records: targetRecords,
+          preferRemoteProfile: !targetProfile.username.trim(),
         });
         if (res.synced) {
           setProfile(res.profile);
+          if (res.records) {
+            recordsRef.current = res.records;
+            setRecords(res.records);
+          }
+          if (res.profile.username && !player1NameRef.current.trim()) {
+            setPlayer1Name(res.profile.username);
+          }
         }
       } finally {
         isAutoSyncingRef.current = false;
@@ -1602,6 +1609,10 @@ export default function App() {
           records,
         });
         setProfile(result.profile);
+        if (result.records) {
+          recordsRef.current = result.records;
+          setRecords(result.records);
+        }
         if (result.profile.username && (!player1Name.trim() || player1Name === profile.username)) {
           setPlayer1Name(result.profile.username);
         }
@@ -1631,6 +1642,13 @@ export default function App() {
   }, [silentBackgroundSync]);
 
   const handleSwitchProfileAccount = useCallback(() => {
+    if (isNativeAndroidApp()) {
+      setProfileFeedback({
+        type: 'info',
+        text: 'در نسخه اندروید، حساب و امتیازات شما به‌صورت خودکار به این گوشی متصل است.',
+      });
+      return;
+    }
     const oldUsername = profile.username;
     const fresh = switchToNewGuestAccount(profile.avatarId);
     setProfile(fresh);

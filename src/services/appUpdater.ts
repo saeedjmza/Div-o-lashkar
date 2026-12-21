@@ -8,6 +8,7 @@ export interface AppInfo {
 
 interface AppUpdaterNativePlugin {
   getAppInfo(): Promise<AppInfo>;
+  getDeviceId(): Promise<{ deviceId: string }>;
   openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
   exitApp(): Promise<void>;
 }
@@ -464,5 +465,33 @@ export async function exitNativeApp(): Promise<void> {
     window.close();
   } catch {
     // Browser tabs opened manually ignore window.close()
+  }
+}
+
+let cachedAndroidDeviceId: string | null | undefined;
+
+/**
+ * Returns a stable, prefixed Android ID (Settings.Secure.ANDROID_ID) on native Android builds,
+ * or null on web / unavailable devices. No runtime permissions are required.
+ */
+export async function getAndroidDeviceId(): Promise<string | null> {
+  if (cachedAndroidDeviceId !== undefined) return cachedAndroidDeviceId;
+  if (!isNativeAndroidApp()) {
+    cachedAndroidDeviceId = null;
+    return null;
+  }
+  try {
+    const res = await AppUpdaterNative.getDeviceId();
+    const raw = typeof res?.deviceId === 'string' ? res.deviceId.trim().toLowerCase() : '';
+    // Ignore empty or legacy buggy Android 2.2 emulator ID
+    if (!raw || raw.length < 8 || raw === '9774d56d682e549c' || !/^[a-f0-9_-]+$/i.test(raw)) {
+      cachedAndroidDeviceId = null;
+      return null;
+    }
+    cachedAndroidDeviceId = `and_${raw}`;
+    return cachedAndroidDeviceId;
+  } catch {
+    cachedAndroidDeviceId = null;
+    return null;
   }
 }

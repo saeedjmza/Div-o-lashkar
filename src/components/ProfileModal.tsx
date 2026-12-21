@@ -3,13 +3,14 @@ import {
   LogOut,
   RefreshCw,
   Save,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { PROFILE_AVATARS, getAvatarById } from '../game/avatars';
 import { toPersianNumber } from '../game/engine';
 import { formatScore } from '../game/records';
 import type { RecordsStore } from '../game/types';
-import { getBuildVersion } from '../services/appUpdater';
+import { getBuildVersion, isNativeAndroidApp } from '../services/appUpdater';
 import { PlayerProfile } from '../services/authProfile';
 import { AvatarBadge } from './AvatarBadge';
 
@@ -287,7 +288,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </button>
             )}
 
-            {!confirmReset ? (
+            {isNativeAndroidApp() ? (
+              <div className="rounded-xl border border-amber-800/15 bg-[#F5EFE4] px-3.5 py-2.5 flex items-center gap-2 text-[11px] leading-5 text-stone-700">
+                <Smartphone className="w-4 h-4 text-teal-800 shrink-0" />
+                <span>
+                  حساب، مراحل و امتیازات شما به‌صورت خودکار به این گوشی متصل است و با نصب مجدد بازیابی می‌شود.
+                </span>
+              </div>
+            ) : !confirmReset ? (
               <button
                 type="button"
                 disabled={isSyncing}

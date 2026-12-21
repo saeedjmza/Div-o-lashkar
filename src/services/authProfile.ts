@@ -1,5 +1,10 @@
 import { DEFAULT_AVATAR_ID } from '../game/avatars';
-import { getCompetitiveRecordScore, getStageSummaryStats } from '../game/records';
+import {
+  getCompetitiveRecordScore,
+  getStageSummaryStats,
+  mergeRecordsStores,
+  persistRecords,
+} from '../game/records';
 import { STAGES } from '../game/stages';
 import type { PlayerSide, RecordsStore } from '../game/types';
 import {
@@ -58,6 +63,8 @@ export interface ProfileSyncResult {
   synced: boolean;
   status: SyncStatus;
   profile: PlayerProfile;
+  records?: RecordsStore;
+  restoredFromRemote?: boolean;
   message?: string;
   error?: string;
   duplicateUsername?: boolean;
@@ -81,6 +88,7 @@ interface StoredBrainCloudEntityData {
   losses: number;
   puzzlesSolved: number;
   preferredSide?: PlayerSide;
+  recordsBackup?: RecordsStore;
   seekingMatch?: boolean;
   seekingSide?: PlayerSide | null;
   seekingSessionId?: string | null;
@@ -293,12 +301,21 @@ export function importLocalStageRecordsIntoProfile(
 
 export async function syncProfileEntityStats(
   profile: PlayerProfile,
-  options: { seekingPatch?: SeekingEntityPatch } = {}
+  options: {
+    seekingPatch?: SeekingEntityPatch;
+    records?: RecordsStore;
+    preferRemoteProfile?: boolean;
+  } = {}
 ): Promise<{
   entityId: string | null;
   entityVersion: number;
   entityUpdatedAt: number | null;
-  merged: Pick<PlayerProfile, 'rating' | 'wins' | 'losses' | 'puzzlesSolved'>;
+  mergedRecords?: RecordsStore;
+  restoredFromRemote: boolean;
+  merged: Pick<
+    PlayerProfile,
+    'username' | 'avatarId' | 'preferredSide' | 'rating' | 'wins' | 'losses' | 'puzzlesSolved'
+  >;
 }> {
   const readRes = await callAuthenticatedBrainCloud((wrapper, cb) => {
     wrapper.brainCloudClient.entity.getEntitiesByType(PLAYER_PROFILE_ENTITY_TYPE, cb);
@@ -317,6 +334,27 @@ export async function syncProfileEntityStats(
     updateServerClockOffset(existing.updatedAt);
   }
 
+  const localRecords = options.records;
+  const mergedRecords = localRecords
+    ? mergeRecordsStores(localRecords, remoteData.recordsBackup)
+    : remoteData.recordsBackup;
+  const solvedFromMergedRecords = mergedRecords ? Object.keys(mergedRecords.stageBest).length : 0;
+
+  const remoteUsername = typeof remoteData.username === 'string' ? remoteData.username.trim() : '';
+  const localUsername = profile.username.trim();
+  const useRemoteIdentity = Boolean(options.preferRemoteProfile && remoteUsername);
+  const resolvedUsername = useRemoteIdentity
+    ? remoteUsername
+    : localUsername || remoteUsername;
+  const resolvedAvatarId =
+    useRemoteIdentity && typeof remoteData.avatarId === 'string' && remoteData.avatarId.trim()
+      ? remoteData.avatarId.trim()
+      : profile.avatarId ||
+        (typeof remoteData.avatarId === 'string' && remoteData.avatarId.trim()
+          ? remoteData.avatarId.trim()
+          : DEFAULT_AVATAR_ID);
+  const resolvedPreferredSide = profile.preferredSide ?? remoteData.preferredSide;
+
   const mergedWins = Math.max(profile.wins, typeof remoteData.wins === 'number' ? remoteData.wins : 0);
   const mergedLosses = Math.max(
     profile.losses,
@@ -324,13 +362,27 @@ export async function syncProfileEntityStats(
   );
   const mergedPuzzles = Math.max(
     profile.puzzlesSolved,
-    typeof remoteData.puzzlesSolved === 'number' ? remoteData.puzzlesSolved : 0
+    typeof remoteData.puzzlesSolved === 'number' ? remoteData.puzzlesSolved : 0,
+    solvedFromMergedRecords
   );
   const remoteRating = typeof remoteData.rating === 'number' ? remoteData.rating : 1000;
   const mergedRating = Math.max(
     profile.rating,
     remoteRating,
     computePlayerRating(mergedWins, mergedLosses, mergedPuzzles)
+  );
+
+  const restoredFromRemote = Boolean(
+    useRemoteIdentity ||
+      (localRecords &&
+        mergedRecords &&
+        (Object.keys(mergedRecords.stageBest).length > Object.keys(localRecords.stageBest).length ||
+          mergedRecords.competitiveRecords.length > localRecords.competitiveRecords.length ||
+          mergedRecords.unlockedStageId > localRecords.unlockedStageId)) ||
+      mergedWins > profile.wins ||
+      mergedLosses > profile.losses ||
+      mergedPuzzles > profile.puzzlesSolved ||
+      mergedRating > profile.rating
   );
 
   // Preserve seeking metadata only if explicitly patched (or keep existing fields untouched during normal profile syncs)
@@ -362,13 +414,14 @@ export async function syncProfileEntityStats(
       };
 
   const payload: StoredBrainCloudEntityData = {
-    username: profile.username,
-    avatarId: profile.avatarId,
+    username: resolvedUsername,
+    avatarId: resolvedAvatarId,
     rating: mergedRating,
     wins: mergedWins,
     losses: mergedLosses,
     puzzlesSolved: mergedPuzzles,
-    preferredSide: profile.preferredSide ?? remoteData.preferredSide,
+    preferredSide: resolvedPreferredSide,
+    ...(mergedRecords ? { recordsBackup: mergedRecords } : {}),
     ...seekingFields,
     updatedAt: Date.now(),
   };
@@ -394,7 +447,12 @@ export async function syncProfileEntityStats(
       entityId: existing.entityId,
       entityVersion: updateRes.data?.version ?? existing.version + 1,
       entityUpdatedAt: updatedAt,
+      mergedRecords,
+      restoredFromRemote,
       merged: {
+        username: resolvedUsername,
+        avatarId: resolvedAvatarId,
+        preferredSide: resolvedPreferredSide,
         rating: mergedRating,
         wins: mergedWins,
         losses: mergedLosses,
@@ -419,7 +477,12 @@ export async function syncProfileEntityStats(
     entityId: createRes.data?.entityId ?? null,
     entityVersion: createRes.data?.version ?? 1,
     entityUpdatedAt: createdAt,
+    mergedRecords,
+    restoredFromRemote,
     merged: {
+      username: resolvedUsername,
+      avatarId: resolvedAvatarId,
+      preferredSide: resolvedPreferredSide,
       rating: mergedRating,
       wins: mergedWins,
       losses: mergedLosses,
@@ -514,6 +577,7 @@ export async function saveAndSyncPlayerProfile(
     avatarId?: string;
     records?: RecordsStore;
     requireUsernameForRemote?: boolean;
+    preferRemoteProfile?: boolean;
   } = {}
 ): Promise<ProfileSyncResult> {
   const desiredAvatarId = options.avatarId ?? current.avatarId;
@@ -524,7 +588,7 @@ export async function saveAndSyncPlayerProfile(
     : { ...current, avatarId: desiredAvatarId };
 
   const validation = validateUsername(rawUsername);
-  if (!validation.valid) {
+  if (!validation.valid && !options.preferRemoteProfile) {
     if (options.requireUsernameForRemote) {
       return {
         ok: false,
@@ -552,12 +616,14 @@ export async function saveAndSyncPlayerProfile(
 
   const localSaved: PlayerProfile = {
     ...baseUpdated,
-    username: validation.cleaned,
+    username: validation.valid ? validation.cleaned : baseUpdated.username,
     avatarId: desiredAvatarId,
     pendingSync: true,
     updatedAt: Date.now(),
   };
-  persistPlayerProfile(localSaved);
+  if (validation.valid) {
+    persistPlayerProfile(localSaved);
+  }
 
   if (!isBrainCloudConfigured()) {
     return {
@@ -593,29 +659,46 @@ export async function saveAndSyncPlayerProfile(
 
     const remoteProfileId = getBrainCloudProfileId() ?? localSaved.id;
 
-    // 1. Update display name in brainCloud PlayerState
-    await callAuthenticatedBrainCloud((w, cb) => {
-      w.brainCloudClient.playerState.updateUserName(validation.cleaned, cb);
-    });
+    // 1. Sync profile entity FIRST so a fresh reinstall with ANDROID_ID restores saved username/avatar/stages before writing back
+    const entitySync = await syncProfileEntityStats(
+      {
+        ...localSaved,
+        id: remoteProfileId,
+      },
+      {
+        records: options.records,
+        preferRemoteProfile: options.preferRemoteProfile,
+      }
+    );
 
-    // 2. Sync profile entity (puzzlesSolved, wins, losses, rating, avatarId)
-    const entitySync = await syncProfileEntityStats({
-      ...localSaved,
-      id: remoteProfileId,
+    const finalUsername =
+      entitySync.merged.username.trim() ||
+      (validation.valid ? validation.cleaned : '') ||
+      `مهمان_${remoteProfileId.slice(0, 4)}`;
+    const finalAvatarId = entitySync.merged.avatarId || desiredAvatarId;
+    const finalRecords = entitySync.mergedRecords;
+
+    if (finalRecords) {
+      persistRecords(finalRecords);
+    }
+
+    // 2. Update display name in brainCloud PlayerState
+    await callAuthenticatedBrainCloud((w, cb) => {
+      w.brainCloudClient.playerState.updateUserName(finalUsername, cb);
     });
 
     // 3. Publish summary friend data so matchmaking opponents & leaderboard show avatar/stats/role
     await callAuthenticatedBrainCloud((w, cb) => {
       const summaryData: Record<string, unknown> = {
-        username: validation.cleaned,
-        avatarId: desiredAvatarId,
+        username: finalUsername,
+        avatarId: finalAvatarId,
         rating: entitySync.merged.rating,
         wins: entitySync.merged.wins,
         losses: entitySync.merged.losses,
         puzzlesSolved: entitySync.merged.puzzlesSolved,
       };
-      if (localSaved.preferredSide) {
-        summaryData.preferredRole = localSaved.preferredSide;
+      if (entitySync.merged.preferredSide) {
+        summaryData.preferredRole = entitySync.merged.preferredSide;
       }
       w.brainCloudClient.playerState.updateSummaryFriendData(summaryData, cb);
     }).catch(() => {
@@ -635,8 +718,8 @@ export async function saveAndSyncPlayerProfile(
         LEADERBOARD_ID,
         entitySync.merged.rating,
         {
-          username: validation.cleaned,
-          avatarId: desiredAvatarId,
+          username: finalUsername,
+          avatarId: finalAvatarId,
           wins: entitySync.merged.wins,
           losses: entitySync.merged.losses,
           puzzlesSolved: entitySync.merged.puzzlesSolved,
@@ -647,32 +730,32 @@ export async function saveAndSyncPlayerProfile(
       // Non-fatal if leaderboard is not created yet
     });
 
-    // 6. Sync separate offline leaderboards (stages & single-player AI) when local records exist
-    if (options.records) {
+    // 6. Sync separate offline leaderboards (stages & single-player AI) when records exist
+    if (finalRecords) {
       await syncOfflineLeaderboards(
         {
           ...localSaved,
           id: remoteProfileId,
-          username: validation.cleaned,
-          avatarId: desiredAvatarId,
+          username: finalUsername,
+          avatarId: finalAvatarId,
           rating: entitySync.merged.rating,
           wins: entitySync.merged.wins,
           losses: entitySync.merged.losses,
           puzzlesSolved: entitySync.merged.puzzlesSolved,
         },
-        options.records
+        finalRecords
       );
     }
 
     const syncedProfile: PlayerProfile = {
       id: remoteProfileId,
-      username: validation.cleaned,
-      avatarId: desiredAvatarId,
+      username: finalUsername,
+      avatarId: finalAvatarId,
       rating: entitySync.merged.rating,
       wins: entitySync.merged.wins,
       losses: entitySync.merged.losses,
       puzzlesSolved: entitySync.merged.puzzlesSolved,
-      preferredSide: localSaved.preferredSide,
+      preferredSide: entitySync.merged.preferredSide,
       entityId: entitySync.entityId,
       entityVersion: entitySync.entityVersion,
       pendingSync: false,
@@ -686,7 +769,11 @@ export async function saveAndSyncPlayerProfile(
       synced: true,
       status: 'synced',
       profile: syncedProfile,
-      message: 'تغییرات پروفایل ذخیره شد.',
+      records: finalRecords,
+      restoredFromRemote: entitySync.restoredFromRemote,
+      message: entitySync.restoredFromRemote
+        ? 'اطلاعات و مراحل قبلی شما بازیابی و همگام‌سازی شد.'
+        : 'تغییرات پروفایل ذخیره شد.',
     };
   } catch (err) {
     return {

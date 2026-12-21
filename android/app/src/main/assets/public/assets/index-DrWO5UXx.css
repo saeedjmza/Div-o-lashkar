@@ -1668,6 +1668,16 @@
     }
   }
 
+  .border-amber-800\/15 {
+    border-color: #953d0026;
+  }
+
+  @supports (color: color-mix(in lab, red, red)) {
+    .border-amber-800\/15 {
+      border-color: color-mix(in oklab, var(--color-amber-800) 15%, transparent);
+    }
+  }
+
   .border-amber-800\/25 {
     border-color: #953d0040;
   }

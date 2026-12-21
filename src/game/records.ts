@@ -117,12 +117,110 @@ export function loadRecords(): RecordsStore {
   }
 }
 
-function persistRecords(store: RecordsStore): void {
+export function persistRecords(store: RecordsStore): void {
   try {
     window.localStorage.setItem(RECORDS_STORAGE_KEY, JSON.stringify(store));
   } catch {
     // Ignore private mode / quota errors
   }
+}
+
+export function mergeRecordsStores(
+  local: RecordsStore,
+  remote?: Partial<RecordsStore> | null
+): RecordsStore {
+  if (!remote || typeof remote !== 'object') {
+    return local;
+  }
+
+  const remoteUnlocked =
+    typeof remote.unlockedStageId === 'number' && Number.isFinite(remote.unlockedStageId)
+      ? Math.max(1, Math.min(50, Math.floor(remote.unlockedStageId)))
+      : 1;
+  const mergedUnlocked = Math.min(50, Math.max(1, local.unlockedStageId, remoteUnlocked));
+
+  const mergedStageBest: Record<number, StageBestRecord> = { ...local.stageBest };
+  if (remote.stageBest && typeof remote.stageBest === 'object') {
+    for (const [key, rawRemote] of Object.entries(remote.stageBest)) {
+      if (!rawRemote || typeof rawRemote !== 'object') continue;
+      const stageId = Number(rawRemote.stageId ?? key);
+      if (!Number.isFinite(stageId) || stageId < 1 || stageId > 50) continue;
+      const bestMoves = Number(rawRemote.bestMoves);
+      if (!Number.isFinite(bestMoves) || bestMoves <= 0) continue;
+
+      const remoteRec: StageBestRecord = {
+        stageId,
+        bestMoves,
+        bestTimeSeconds:
+          typeof rawRemote.bestTimeSeconds === 'number' && Number.isFinite(rawRemote.bestTimeSeconds)
+            ? rawRemote.bestTimeSeconds
+            : undefined,
+        score:
+          typeof rawRemote.score === 'number' && Number.isFinite(rawRemote.score)
+            ? rawRemote.score
+            : undefined,
+        stars: (Math.max(1, Math.min(3, Number(rawRemote.stars) || 1)) as 1 | 2 | 3),
+        playerName:
+          typeof rawRemote.playerName === 'string' && rawRemote.playerName.trim()
+            ? rawRemote.playerName.trim()
+            : 'بازیکن',
+        updatedAt:
+          typeof rawRemote.updatedAt === 'number' && Number.isFinite(rawRemote.updatedAt)
+            ? rawRemote.updatedAt
+            : 0,
+      };
+
+      const existing = mergedStageBest[stageId];
+      if (!existing) {
+        mergedStageBest[stageId] = remoteRec;
+        continue;
+      }
+
+      const existingTime = existing.bestTimeSeconds ?? Infinity;
+      const remoteTime = remoteRec.bestTimeSeconds ?? Infinity;
+      const remoteIsBetter =
+        remoteRec.bestMoves < existing.bestMoves ||
+        (remoteRec.bestMoves === existing.bestMoves && remoteTime < existingTime);
+      const bestStars = Math.max(existing.stars, remoteRec.stars) as 1 | 2 | 3;
+
+      if (remoteIsBetter) {
+        mergedStageBest[stageId] = { ...remoteRec, stars: bestStars };
+      } else if (bestStars > existing.stars) {
+        mergedStageBest[stageId] = { ...existing, stars: bestStars };
+      }
+    }
+  }
+
+  const byId = new Map<string, CompetitiveBestRecord>();
+  for (const rec of local.competitiveRecords) {
+    if (rec && typeof rec.id === 'string') {
+      byId.set(rec.id, rec);
+    }
+  }
+  if (Array.isArray(remote.competitiveRecords)) {
+    for (const raw of remote.competitiveRecords) {
+      if (
+        raw &&
+        typeof raw === 'object' &&
+        typeof raw.id === 'string' &&
+        (raw.mode === 'ai' || raw.mode === 'local') &&
+        (raw.side === 'lashkar' || raw.side === 'div') &&
+        typeof raw.moves === 'number' &&
+        Number.isFinite(raw.moves) &&
+        !byId.has(raw.id)
+      ) {
+        byId.set(raw.id, raw);
+      }
+    }
+  }
+
+  const mergedCompetitive = sortCompetitiveRecords(Array.from(byId.values())).slice(0, 50);
+
+  return {
+    unlockedStageId: mergedUnlocked,
+    stageBest: mergedStageBest,
+    competitiveRecords: mergedCompetitive,
+  };
 }
 
 export function getStageTimeLimits(stage: StageDefinition): {
