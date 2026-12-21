@@ -37,6 +37,7 @@ import { ZavarehBackdrop } from './components/ZavarehBackdrop';
 import {
   UpdateCheckResult,
   checkForAppUpdate,
+  exitNativeApp,
   getBuildVersion,
   getCurrentAppVersion,
 } from './services/appUpdater';
@@ -215,7 +216,10 @@ export default function App() {
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [isExitConfirmOpen, setIsExitConfirmOpen] = useState<boolean>(false);
   const hasUpdateAvailable = updateResult?.status === 'update-available';
+  const latestAvailableVersion =
+    updateResult?.status === 'update-available' ? updateResult.release?.version : undefined;
 
   const dropdownRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<PlayerProfile>(profile);
@@ -544,6 +548,7 @@ export default function App() {
     !isGameEnded &&
     !stageFailedByMoveLimit &&
     !pendingConfirmAction &&
+    !isExitConfirmOpen &&
     !activeInfoDialog &&
     !isProfileOpen &&
     !onlineLobbyOpen &&
@@ -1246,6 +1251,91 @@ export default function App() {
     handleBackToMenu,
   ]);
 
+  const handleHardwareBack = useCallback(() => {
+    if (isExitConfirmOpen) {
+      setIsExitConfirmOpen(false);
+      return;
+    }
+    if (pendingConfirmAction) {
+      setPendingConfirmAction(null);
+      return;
+    }
+    if (isDropdownOpen) {
+      setIsDropdownOpen(false);
+      return;
+    }
+    if (isUpdateModalOpen) {
+      setIsUpdateModalOpen(false);
+      return;
+    }
+    if (onlineLobbyOpen) {
+      if (onlineLobbyPhaseRef.current === 'searching' || onlineLobbyPhaseRef.current === 'waiting') {
+        void handleCancelOnlineSearch();
+      } else {
+        setOnlineLobbyOpen(false);
+        setOnlineLobbyPhase('idle');
+      }
+      return;
+    }
+    if (isProfileOpen) {
+      setIsProfileOpen(false);
+      return;
+    }
+    if (leaderboardState.open) {
+      setLeaderboardState((prev) => ({ ...prev, open: false }));
+      return;
+    }
+    if (activeInfoDialog) {
+      setActiveInfoDialog(null);
+      return;
+    }
+
+    if (screen === 'playing') {
+      requestGuardedAction(mode === 'stages' ? 'stages' : 'menu');
+      return;
+    }
+    if (screen === 'stage-select') {
+      setSetupStep('mode');
+      setScreen('setup');
+      return;
+    }
+    if (setupStep === 'difficulty') {
+      setSetupStep('players');
+    } else if (setupStep === 'players') {
+      setSetupStep('mode');
+    } else if (setupStep === 'mode') {
+      setSetupStep('splash');
+    } else {
+      setIsExitConfirmOpen(true);
+    }
+  }, [
+    isExitConfirmOpen,
+    pendingConfirmAction,
+    isDropdownOpen,
+    isUpdateModalOpen,
+    onlineLobbyOpen,
+    isProfileOpen,
+    leaderboardState.open,
+    activeInfoDialog,
+    screen,
+    mode,
+    setupStep,
+    handleCancelOnlineSearch,
+    requestGuardedAction,
+  ]);
+
+  const hardwareBackRef = useRef<() => void>(handleHardwareBack);
+  useEffect(() => {
+    hardwareBackRef.current = handleHardwareBack;
+  }, [handleHardwareBack]);
+
+  useEffect(() => {
+    window.__handleAppBack = () => hardwareBackRef.current();
+    return () => {
+      delete window.__handleAppBack;
+    };
+  }, []);
+
   const handleUndo = () => {
     if (mode === 'online' || history.length === 0 || isAIThinking) return;
 
@@ -1588,6 +1678,22 @@ export default function App() {
     />
   );
 
+  const exitConfirmModal = (
+    <ConfirmActionModal
+      isOpen={isExitConfirmOpen}
+      title="خروج از بازی؟"
+      message="آیا می‌خواهید از محیط بازی دیو و لشکر خارج شوید؟"
+      confirmLabel="بله، خروج از بازی"
+      cancelLabel="انصراف و ماندن"
+      variant="danger"
+      onConfirm={() => {
+        setIsExitConfirmOpen(false);
+        void exitNativeApp();
+      }}
+      onCancel={() => setIsExitConfirmOpen(false)}
+    />
+  );
+
   const profileModal = (
     <ProfileModal
       isOpen={isProfileOpen}
@@ -1596,6 +1702,7 @@ export default function App() {
       isSyncing={isProfileSyncing}
       feedback={profileFeedback}
       appVersion={appVersion}
+      latestVersion={latestAvailableVersion}
       hasUpdateAvailable={hasUpdateAvailable}
       onCheckUpdates={() => void handleCheckForUpdates()}
       onClose={() => setIsProfileOpen(false)}
@@ -1746,6 +1853,7 @@ export default function App() {
           }
           onOpenStages={handleOpenStageList}
           appVersion={appVersion}
+          latestVersion={latestAvailableVersion}
           hasUpdateAvailable={hasUpdateAvailable}
           onCheckUpdates={() => void handleCheckForUpdates()}
           onStartGame={handleStartMatch}
@@ -1755,6 +1863,7 @@ export default function App() {
         {profileModal}
         {onlineMatchmakingModal}
         {updateModal}
+        {exitConfirmModal}
       </>
     );
   }
@@ -1780,6 +1889,7 @@ export default function App() {
         {profileModal}
         {onlineMatchmakingModal}
         {updateModal}
+        {exitConfirmModal}
       </>
     );
   }
@@ -2553,6 +2663,8 @@ export default function App() {
         onConfirm={handleConfirmPendingAction}
         onCancel={() => setPendingConfirmAction(null)}
       />
+
+      {exitConfirmModal}
 
       <GameOverModal
         mode={mode}

@@ -12,9 +12,9 @@ export default defineConfig(({mode}) => {
       const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
         version?: string;
       };
-      return pkg.version?.trim() || '1.1.15';
+      return pkg.version?.trim() || '1.1.18';
     } catch {
-      return '1.1.15';
+      return '1.1.18';
     }
   })();
 
@@ -29,9 +29,9 @@ export default defineConfig(({mode}) => {
       process.env.VITE_APP_VERSION_CODE ||
         process.env.APP_VERSION_CODE ||
         fileEnv.VITE_APP_VERSION_CODE ||
-        '215',
+        '218',
       10
-    ) || 215;
+    ) || 218;
   const normalizeGithubRepo = (raw: string): string => {
     const trimmed = raw.trim();
     if (!trimmed) return '';

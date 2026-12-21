@@ -108,16 +108,31 @@ jobs:
 
       - name: Build Android APK with Gradle
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
-          if [ -f app/debug-signing.b64 ]; then
-            rm -f app/debug.keystore
-            base64 -d app/debug-signing.b64 > app/debug.keystore
-            keytool -list -v -keystore app/debug.keystore -storepass android -alias androiddebugkey
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] && [ -n "${ANDROID_KEY_ALIAS}" ] && [ -n "${ANDROID_KEY_PASSWORD}" ]; then
+            RELEASE_KS="${RUNNER_TEMP}/release-signing.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\n\r ' | base64 -d > "${RELEASE_KS}"
+            export ANDROID_KEYSTORE_PATH="${RELEASE_KS}"
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+            echo "Using private release keystore from GitHub Secrets (alias=${ANDROID_KEY_ALIAS})."
           else
-            echo "ERROR: app/debug-signing.b64 not found!" >&2
-            exit 1
+            echo "SIGNING_MODE=debug-fallback" >> "$GITHUB_ENV"
+            echo "::warning::Private release keystore secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are not configured. Falling back to debug.keystore — configure them to avoid untrusted debug signing."
+            if [ -f app/debug-signing.b64 ]; then
+              rm -f app/debug.keystore
+              base64 -d app/debug-signing.b64 > app/debug.keystore
+            else
+              echo "ERROR: Neither release secrets nor app/debug-signing.b64 found!" >&2
+              exit 1
+            fi
           fi
 
           run_gradle() {
@@ -151,9 +166,18 @@ jobs:
           echo "Using build-tools: ${BT_DIR}"
           "${BT_DIR}/zipalign" -c 4 "${APK_PATH}"
           "${BT_DIR}/apksigner" verify --verbose --print-certs --min-sdk-version 23 "${APK_PATH}"
+          "${BT_DIR}/aapt" dump permissions "${APK_PATH}" | tee /tmp/apk-perms.txt
+          if grep -q "REQUEST_INSTALL_PACKAGES" /tmp/apk-perms.txt; then
+            echo "ERROR: REQUEST_INSTALL_PACKAGES permission must not be present in the release APK!" >&2
+            exit 1
+          fi
           "${BT_DIR}/aapt" dump badging "${APK_PATH}" > /tmp/apk-badging.txt
           head -n 20 /tmp/apk-badging.txt
-          rm -f /tmp/apk-badging.txt /tmp/gradle-build.log
+          rm -f /tmp/apk-badging.txt /tmp/apk-perms.txt /tmp/gradle-build.log
+
+      - name: Cleanup temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release-signing.jks" android/app/debug.keystore
 
       - name: Prepare downloadable APK file
         run: |

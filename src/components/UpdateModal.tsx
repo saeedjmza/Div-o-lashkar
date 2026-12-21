@@ -6,21 +6,16 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
-  Settings,
-  ShieldAlert,
   WifiOff,
   X,
 } from 'lucide-react';
 import { toPersianNumber } from '../game/engine';
 import {
-  DownloadProgressEvent,
   UpdateCheckResult,
   applyWebUpdate,
-  cancelAndroidUpdateDownload,
-  downloadAndInstallAndroidUpdate,
   formatBytesToMB,
   isNativeAndroidApp,
-  openInstallPermissionSettings,
+  openExternalUpdateUrl,
 } from '../services/appUpdater';
 
 interface UpdateModalProps {
@@ -31,7 +26,7 @@ interface UpdateModalProps {
   onClose: () => void;
 }
 
-type InstallPhase = 'idle' | 'downloading' | 'installing' | 'permission-required' | 'error';
+type InstallPhase = 'idle' | 'opening' | 'error';
 
 function toPersianVersion(version: string): string {
   return version.replace(/\d/g, (d) => toPersianNumber(Number(d)));
@@ -58,81 +53,47 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onClose,
 }) => {
   const [installPhase, setInstallPhase] = useState<InstallPhase>('idle');
-  const [progressEvent, setProgressEvent] = useState<DownloadProgressEvent | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
-      if (installPhase !== 'downloading') {
-        setInstallPhase('idle');
-        setProgressEvent(null);
-        setInstallError(null);
-      }
+      setInstallPhase('idle');
+      setInstallError(null);
     }
-  }, [isOpen, installPhase]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const isAndroid = isNativeAndroidApp();
-  const isDownloading = installPhase === 'downloading';
 
   const handleInstall = async () => {
     if (!result || result.status !== 'update-available') return;
 
     if (result.channel === 'pwa' && !isAndroid) {
       if (result.release?.apkUrl) {
-        // On web with only a GitHub Release notice, link directly instead of SW reload
         return;
       }
-      setInstallPhase('installing');
+      setInstallPhase('opening');
       await applyWebUpdate();
       return;
     }
 
-    if (!result.release?.apkUrl) {
+    const targetUrl = result.release?.apkUrl || result.release?.htmlUrl;
+    if (!targetUrl) {
       setInstallPhase('error');
-      setInstallError('فایل نصبی APK در این نسخه در دسترس نیست.');
+      setInstallError('آدرس دریافت نسخه جدید در دسترس نیست.');
       return;
     }
 
     setInstallError(null);
-    setInstallPhase('downloading');
-    setProgressEvent({ status: 'downloading', progress: 0, receivedBytes: 0, totalBytes: result.release.apkSizeBytes ?? 0 });
-
+    setInstallPhase('opening');
     try {
-      const outcome = await downloadAndInstallAndroidUpdate(result.release, (evt) => {
-        setProgressEvent(evt);
-        if (evt.status === 'installing') {
-          setInstallPhase('installing');
-        }
-      });
-
-      if (outcome === 'permission-required') {
-        setInstallPhase('permission-required');
-      } else if (outcome === 'cancelled') {
-        setInstallPhase('idle');
-        setProgressEvent(null);
-      } else {
-        setInstallPhase('installing');
-      }
+      await openExternalUpdateUrl(targetUrl);
+      setInstallPhase('idle');
     } catch {
       setInstallPhase('error');
-      setInstallError('دانلود یا اجرای فایل به‌روزرسانی ناموفق بود. لطفاً اتصال اینترنت را بررسی کرده و دوباره تلاش کنید.');
+      setInstallError('باز کردن لینک دریافت نسخه جدید انجام نشد. لطفاً دوباره تلاش کنید.');
     }
-  };
-
-  const handleOpenSettings = async () => {
-    try {
-      await openInstallPermissionSettings();
-    } catch {
-      setInstallError('امکان باز کردن تنظیمات مجوز نصب فراهم نشد.');
-    }
-  };
-
-  const handleCancelDownload = async () => {
-    await cancelAndroidUpdateDownload();
-    setInstallPhase('idle');
-    setProgressEvent(null);
   };
 
   const release = result && 'release' in result ? result.release : undefined;
@@ -148,9 +109,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="بررسی به‌روزرسانی برنامه"
-      onClick={() => {
-        if (!isDownloading) onClose();
-      }}
+      onClick={onClose}
     >
       <div
         className="animate-panel-enter w-full max-w-md max-h-[90dvh] rounded-t-3xl sm:rounded-3xl bg-[#FAF6EE] border-t sm:border border-amber-900/20 shadow-2xl flex flex-col overflow-hidden"
@@ -181,10 +140,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
             <button
               type="button"
-              disabled={isDownloading}
               onClick={onClose}
               aria-label="بستن"
-              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-amber-100/80 hover:bg-white/10 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-amber-100/80 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
@@ -287,60 +245,20 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 )}
               </div>
 
-              {installPhase === 'downloading' && (
-                <div className="rounded-2xl bg-[#F5EFE4] border border-stone-900/12 p-4 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs font-semibold text-stone-800">
-                    <span>در حال دانلود فایل به‌روزرسانی...</span>
-                    <span className="tabular-nums">
-                      {progressEvent && progressEvent.progress > 0
-                        ? `${toPersianNumber(progressEvent.progress)}٪`
-                        : '—'}
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-full bg-stone-900/12 overflow-hidden">
-                    <div
-                      className="h-full bg-teal-800 transition-all duration-150 rounded-full"
-                      style={{
-                        width: `${Math.max(4, Math.min(100, progressEvent?.progress ?? 0))}%`,
-                      }}
-                    />
-                  </div>
-                  {progressEvent && progressEvent.totalBytes > 0 && (
-                    <div className="text-[11px] text-stone-600 text-left tabular-nums" dir="ltr">
-                      {formatBytesToMB(progressEvent.receivedBytes)} /{' '}
-                      {formatBytesToMB(progressEvent.totalBytes)}
-                    </div>
-                  )}
-                </div>
+              {isAndroid && release?.apkUrl && (
+                <p className="text-[11px] leading-5 text-stone-600 bg-[#F5EFE4] border border-stone-900/10 rounded-xl px-3 py-2">
+                  برای امنیت بیشتر، فایل به‌روزرسانی از طریق مرورگر گوشی دانلود می‌شود تا بدون نیاز به مجوز نصب درون‌برنامه‌ای نصب شود.
+                </p>
               )}
 
-              {installPhase === 'installing' && (
+              {installPhase === 'opening' && (
                 <div className="rounded-2xl bg-teal-50 border border-teal-300 p-4 flex items-center gap-2.5 text-xs font-medium text-teal-950">
                   <Loader2 className="w-4 h-4 text-teal-800 animate-spin shrink-0" />
                   <span>
                     {isAndroid
-                      ? 'فایل دانلود شد؛ در حال باز کردن نصب‌کننده اندروید...'
+                      ? 'در حال باز کردن صفحه دریافت نسخه جدید در مرورگر...'
                       : 'در حال اعمال نسخه جدید و بارگذاری مجدد...'}
                   </span>
-                </div>
-              )}
-
-              {installPhase === 'permission-required' && (
-                <div className="rounded-2xl bg-amber-50 border border-amber-300 p-4 space-y-2.5">
-                  <div className="flex items-start gap-2 text-xs text-amber-950 leading-5">
-                    <ShieldAlert className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
-                    <p>
-                      برای نصب آپدیت از درون برنامه، یک‌بار اجازه <strong>«نصب از منابع ناشناخته»</strong> را برای «دیو و لشکر» فعال کنید و سپس روی «تلاش مجدد نصب» بزنید.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleOpenSettings}
-                    className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-700/35 bg-white hover:bg-amber-100/60 text-xs font-bold text-amber-950 cursor-pointer"
-                  >
-                    <Settings className="w-4 h-4" />
-                    <span>باز کردن تنظیمات مجوز نصب</span>
-                  </button>
                 </div>
               )}
 
@@ -356,15 +274,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           <div className="pt-1 flex flex-col gap-2">
             {!isChecking && result?.status === 'update-available' && (
               <>
-                {installPhase === 'downloading' ? (
-                  <button
-                    type="button"
-                    onClick={handleCancelDownload}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 text-stone-800 font-bold text-sm cursor-pointer"
-                  >
-                    <span>لغو دانلود</span>
-                  </button>
-                ) : hasWebOnlyReleaseLink && release?.apkUrl ? (
+                {hasWebOnlyReleaseLink && release?.apkUrl ? (
                   <a
                     href={release.apkUrl}
                     target="_blank"
@@ -387,16 +297,16 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={installPhase === 'installing'}
+                    disabled={installPhase === 'opening'}
                     onClick={handleInstall}
                     className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white font-bold text-sm shadow-sm transition-all cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
+                    {isAndroid ? <ExternalLink className="w-4 h-4" /> : <Download className="w-4 h-4" />}
                     <span>
-                      {installPhase === 'permission-required' || installPhase === 'error'
-                        ? 'تلاش مجدد دانلود و نصب'
+                      {installPhase === 'error'
+                        ? 'تلاش مجدد'
                         : isAndroid
-                        ? 'دانلود و نصب آپدیت'
+                        ? 'دانلود نسخه جدید در مرورگر'
                         : 'به‌روزرسانی و بارگذاری مجدد'}
                     </span>
                   </button>
@@ -404,17 +314,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </>
             )}
 
-            {installPhase !== 'downloading' && (
-              <button
-                type="button"
-                disabled={isChecking}
-                onClick={onCheckAgain}
-                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 disabled:opacity-50 text-stone-800 font-semibold text-xs sm:text-sm cursor-pointer"
-              >
-                <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin' : ''}`} />
-                <span>بررسی مجدد</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={isChecking}
+              onClick={onCheckAgain}
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 disabled:opacity-50 text-stone-800 font-semibold text-xs sm:text-sm cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin' : ''}`} />
+              <span>بررسی مجدد</span>
+            </button>
           </div>
         </div>
       </div>

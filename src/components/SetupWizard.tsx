@@ -53,6 +53,7 @@ interface SetupWizardProps {
   onOpenLeaderboard: () => void;
   onOpenStages: () => void;
   appVersion?: string;
+  latestVersion?: string;
   hasUpdateAvailable?: boolean;
   onCheckUpdates?: () => void;
   onStartGame: () => void;
@@ -107,6 +108,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   onOpenLeaderboard,
   onOpenStages,
   appVersion,
+  latestVersion,
   hasUpdateAvailable = false,
   onCheckUpdates,
   onStartGame,
@@ -282,10 +284,22 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     </span>
                   </span>
                   {hasUpdateAvailable && (
-                    <span
-                      className="w-2 h-2 rounded-full bg-amber-600 shrink-0"
-                      aria-label="نسخه جدید موجود است"
-                    />
+                    <span className="inline-flex items-center gap-1 text-amber-800 font-semibold shrink-0">
+                      <span
+                        className="w-2 h-2 rounded-full bg-amber-600 shrink-0"
+                        aria-label="نسخه جدید موجود است"
+                      />
+                      {latestVersion && (
+                        <span>
+                          · جدید:{' '}
+                          <span dir="ltr" className="inline-block tabular-nums">
+                            {latestVersion.replace(/\d/g, (d) =>
+                              toPersianNumber(Number(d))
+                            )}
+                          </span>
+                        </span>
+                      )}
+                    </span>
                   )}
                 </button>
               )}

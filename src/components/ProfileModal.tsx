@@ -24,6 +24,7 @@ interface ProfileModalProps {
     suggestions?: string[];
   } | null;
   appVersion?: string;
+  latestVersion?: string;
   hasUpdateAvailable?: boolean;
   onCheckUpdates?: () => void;
   onClose: () => void;
@@ -38,6 +39,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   isSyncing,
   feedback,
   appVersion,
+  latestVersion,
   hasUpdateAvailable = false,
   onCheckUpdates,
   onClose,
@@ -262,13 +264,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <span className="w-2 h-2 rounded-full bg-amber-600 shrink-0" aria-label="نسخه جدید موجود است" />
                   )}
                 </span>
-                <span className="text-[11px] text-teal-800/85 tabular-nums">
-                  نسخه{' '}
-                  <span dir="ltr" className="inline-block">
-                    {(appVersion || getBuildVersion()).replace(/\d/g, (d) =>
-                      toPersianNumber(Number(d))
-                    )}
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-teal-800/85 tabular-nums shrink-0">
+                  <span>
+                    نسخه{' '}
+                    <span dir="ltr" className="inline-block">
+                      {(appVersion || getBuildVersion()).replace(/\d/g, (d) =>
+                        toPersianNumber(Number(d))
+                      )}
+                    </span>
                   </span>
+                  {hasUpdateAvailable && latestVersion && (
+                    <span className="text-amber-800 font-bold">
+                      · جدید:{' '}
+                      <span dir="ltr" className="inline-block">
+                        {latestVersion.replace(/\d/g, (d) =>
+                          toPersianNumber(Number(d))
+                        )}
+                      </span>
+                    </span>
+                  )}
                 </span>
               </button>
             )}

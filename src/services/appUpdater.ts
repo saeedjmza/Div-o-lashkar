@@ -1,32 +1,15 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 export interface AppInfo {
   packageName: string;
   versionName: string;
   versionCode: number;
-  canRequestInstallPackages: boolean;
-}
-
-export interface DownloadProgressEvent {
-  status: 'downloading' | 'installing' | 'cancelled' | 'error';
-  progress: number;
-  receivedBytes: number;
-  totalBytes: number;
 }
 
 interface AppUpdaterNativePlugin {
   getAppInfo(): Promise<AppInfo>;
-  canRequestPackageInstalls(): Promise<{ allowed: boolean }>;
-  openInstallSettings(): Promise<{ opened: boolean }>;
-  cancelDownload(): Promise<{ cancelled: boolean }>;
-  downloadAndInstall(options: {
-    url: string;
-    fileName: string;
-  }): Promise<{ status: 'installing' | 'permission-required' | 'cancelled'; bytes?: number }>;
-  addListener(
-    eventName: 'downloadProgress',
-    listenerFunc: (event: DownloadProgressEvent) => void
-  ): Promise<PluginListenerHandle>;
+  openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
+  exitApp(): Promise<void>;
 }
 
 const AppUpdaterNative = registerPlugin<AppUpdaterNativePlugin>('AppUpdater');
@@ -73,7 +56,8 @@ export type UpdateCheckResult =
       releasesUrl?: string;
     };
 
-const SESSION_CHECK_KEY = 'div_lashkar_update_checked_v1';
+const SESSION_CHECK_KEY = 'div_lashkar_update_checked_v2';
+const SILENT_CACHE_TTL_MS = 2 * 60 * 1000;
 
 export function isNativeAndroidApp(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
@@ -85,7 +69,7 @@ export function getBuildVersion(): string {
       ? import.meta.env.VITE_APP_VERSION.trim()
       : '';
   const fromDefine = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
-  return fromEnv || fromDefine || '1.1.15';
+  return fromEnv || fromDefine || '1.1.18';
 }
 
 export function getBuildVersionCode(): number {
@@ -94,8 +78,8 @@ export function getBuildVersionCode(): number {
       ? Number.parseInt(import.meta.env.VITE_APP_VERSION_CODE, 10)
       : NaN;
   if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
-  const value = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 215;
-  return Number.isFinite(value) ? value : 215;
+  const value = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 218;
+  return Number.isFinite(value) ? value : 218;
 }
 
 export function normalizeGithubRepo(raw: string): string {
@@ -128,7 +112,6 @@ export function getConfiguredGithubRepo(): string {
 export async function getCurrentAppVersion(): Promise<{
   versionName: string;
   versionCode: number;
-  canRequestInstallPackages: boolean;
 }> {
   if (isNativeAndroidApp()) {
     try {
@@ -136,7 +119,6 @@ export async function getCurrentAppVersion(): Promise<{
       return {
         versionName: info.versionName || getBuildVersion(),
         versionCode: Number(info.versionCode) || getBuildVersionCode(),
-        canRequestInstallPackages: Boolean(info.canRequestInstallPackages),
       };
     } catch {
       // Fallback to build-time version if plugin info fails
@@ -145,7 +127,6 @@ export async function getCurrentAppVersion(): Promise<{
   return {
     versionName: getBuildVersion(),
     versionCode: getBuildVersionCode(),
-    canRequestInstallPackages: true,
   };
 }
 
@@ -343,14 +324,42 @@ export async function checkForAppUpdate(options?: {
 
   if (options?.silent) {
     try {
-      if (window.sessionStorage.getItem(SESSION_CHECK_KEY) === '1') {
-        return { status: 'up-to-date', currentVersion };
+      const rawCached = window.sessionStorage.getItem(SESSION_CHECK_KEY);
+      if (rawCached) {
+        const parsed = JSON.parse(rawCached) as {
+          checkedAt?: number;
+          version?: string;
+          result?: UpdateCheckResult;
+        };
+        if (
+          parsed?.result &&
+          parsed.version === currentVersion &&
+          typeof parsed.checkedAt === 'number' &&
+          Date.now() - parsed.checkedAt < SILENT_CACHE_TTL_MS
+        ) {
+          return parsed.result;
+        }
       }
-      window.sessionStorage.setItem(SESSION_CHECK_KEY, '1');
     } catch {
       // Ignore storage failures
     }
   }
+
+  const cacheResult = (result: UpdateCheckResult): UpdateCheckResult => {
+    try {
+      window.sessionStorage.setItem(
+        SESSION_CHECK_KEY,
+        JSON.stringify({
+          checkedAt: Date.now(),
+          version: currentVersion,
+          result,
+        })
+      );
+    } catch {
+      // Ignore storage failures
+    }
+    return result;
+  };
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return {
@@ -367,11 +376,11 @@ export async function checkForAppUpdate(options?: {
   if (!isNativeAndroidApp()) {
     const hasSWUpdate = await checkServiceWorkerUpdate();
     if (hasSWUpdate) {
-      return {
+      return cacheResult({
         status: 'update-available',
         channel: 'pwa',
         currentVersion,
-      };
+      });
     }
   }
 
@@ -391,28 +400,28 @@ export async function checkForAppUpdate(options?: {
     const newer = isVersionNewer(release.version, currentVersion);
 
     if (newer) {
-      return {
+      return cacheResult({
         status: 'update-available',
         channel: isNativeAndroidApp() ? 'android-apk' : 'pwa',
         currentVersion,
         release,
-      };
+      });
     }
 
-    return {
+    return cacheResult({
       status: 'up-to-date',
       currentVersion,
       release,
       message: 'نسخه نصب‌شده شما کاملاً به‌روز است.',
-    };
+    });
   } catch (err) {
     const raw = err instanceof Error ? err.message : '';
     if (raw === 'RELEASE_NOT_FOUND') {
-      return {
+      return cacheResult({
         status: 'up-to-date',
         currentVersion,
         message: 'هنوز نسخه جدیدتری در بخش Releases گیتهاب منتشر نشده است.',
-      };
+      });
     }
     if (raw === 'RATE_LIMITED') {
       return {
@@ -431,49 +440,29 @@ export async function checkForAppUpdate(options?: {
   }
 }
 
-export async function canInstallUnknownApps(): Promise<boolean> {
-  if (!isNativeAndroidApp()) return true;
+export async function openExternalUpdateUrl(url: string): Promise<void> {
+  if (!url || !url.startsWith('https://')) {
+    throw new Error('آدرس دریافت فایل به‌روزرسانی معتبر نیست.');
+  }
+  if (isNativeAndroidApp()) {
+    await AppUpdaterNative.openExternalUrl({ url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function exitNativeApp(): Promise<void> {
+  if (isNativeAndroidApp()) {
+    try {
+      await AppUpdaterNative.exitApp();
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
   try {
-    const res = await AppUpdaterNative.canRequestPackageInstalls();
-    return Boolean(res.allowed);
+    window.close();
   } catch {
-    return false;
-  }
-}
-
-export async function openInstallPermissionSettings(): Promise<void> {
-  if (!isNativeAndroidApp()) return;
-  await AppUpdaterNative.openInstallSettings();
-}
-
-export async function cancelAndroidUpdateDownload(): Promise<void> {
-  if (!isNativeAndroidApp()) return;
-  try {
-    await AppUpdaterNative.cancelDownload();
-  } catch {
-    // Ignore cancel errors
-  }
-}
-
-export async function downloadAndInstallAndroidUpdate(
-  release: UpdateReleaseInfo,
-  onProgress: (event: DownloadProgressEvent) => void
-): Promise<'installing' | 'permission-required' | 'cancelled'> {
-  if (!release.apkUrl) {
-    throw new Error('فایل APK در این نسخه یافت نشد.');
-  }
-
-  const listener = await AppUpdaterNative.addListener('downloadProgress', (event) => {
-    onProgress(event);
-  });
-
-  try {
-    const result = await AppUpdaterNative.downloadAndInstall({
-      url: release.apkUrl,
-      fileName: release.apkName || `div-o-lashkar-v${release.version}.apk`,
-    });
-    return result.status;
-  } finally {
-    await listener.remove();
+    // Browser tabs opened manually ignore window.close()
   }
 }

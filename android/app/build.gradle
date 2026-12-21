@@ -1,11 +1,19 @@
 apply plugin: 'com.android.application'
 
-def parsedVersionCode = project.hasProperty('APP_VERSION_CODE') ? project.property('APP_VERSION_CODE').toInteger() : 215
-def parsedVersionName = project.hasProperty('APP_VERSION_NAME') ? project.property('APP_VERSION_NAME').toString() : "1.1.15"
+def parsedVersionCode = project.hasProperty('APP_VERSION_CODE') ? project.property('APP_VERSION_CODE').toInteger() : 218
+def parsedVersionName = project.hasProperty('APP_VERSION_NAME') ? project.property('APP_VERSION_NAME').toString() : "1.1.18"
+
+def releaseKeystorePath = project.findProperty('ANDROID_KEYSTORE_PATH') ?: System.getenv('ANDROID_KEYSTORE_PATH')
+def releaseKeystorePassword = project.findProperty('ANDROID_KEYSTORE_PASSWORD') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
+def releaseKeyAlias = project.findProperty('ANDROID_KEY_ALIAS') ?: System.getenv('ANDROID_KEY_ALIAS')
+def releaseKeyPassword = project.findProperty('ANDROID_KEY_PASSWORD') ?: System.getenv('ANDROID_KEY_PASSWORD')
+def releaseKeystoreFile = releaseKeystorePath ? file(releaseKeystorePath) : null
+def hasReleaseSigning = releaseKeystoreFile != null && releaseKeystoreFile.exists() &&
+        releaseKeystorePassword && releaseKeyAlias && releaseKeyPassword
 
 def localDebugKeystore = file('debug.keystore')
 def encodedDebugKeystore = file('debug-signing.b64')
-if (!localDebugKeystore.exists() && encodedDebugKeystore.exists()) {
+if (!hasReleaseSigning && !localDebugKeystore.exists() && encodedDebugKeystore.exists()) {
     localDebugKeystore.bytes = java.util.Base64.mimeDecoder.decode(encodedDebugKeystore.getText('UTF-8'))
 }
 
@@ -38,7 +46,13 @@ android {
             enableV3Signing true
         }
         release {
-            if (localDebugKeystore.exists()) {
+            if (hasReleaseSigning) {
+                storeFile releaseKeystoreFile
+                storePassword releaseKeystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            } else if (localDebugKeystore.exists()) {
+                logger.warn("WARNING: Release keystore secrets not provided. Falling back to debug.keystore — configure ANDROID_KEYSTORE_* secrets for trusted release signing.")
                 storeFile localDebugKeystore
                 storePassword 'android'
                 keyAlias 'androiddebugkey'

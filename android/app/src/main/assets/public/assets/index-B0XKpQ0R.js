@@ -12301,21 +12301,6 @@ var Scale = createLucideIcon("scale", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var Settings = createLucideIcon("settings", [["path", {
-	d: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
-	key: "1i5ecw"
-}], ["circle", {
-	cx: "12",
-	cy: "12",
-	r: "3",
-	key: "1v7zrd"
-}]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
 var Share = createLucideIcon("share", [
 	["path", {
 		d: "M12 2v13",
@@ -12328,26 +12313,6 @@ var Share = createLucideIcon("share", [
 	["path", {
 		d: "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8",
 		key: "1b2hhj"
-	}]
-]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var ShieldAlert = createLucideIcon("shield-alert", [
-	["path", {
-		d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
-		key: "oel41y"
-	}],
-	["path", {
-		d: "M12 8v4",
-		key: "1got3b"
-	}],
-	["path", {
-		d: "M12 16h.01",
-		key: "1drbdi"
 	}]
 ]);
 /**
@@ -44488,16 +44453,17 @@ var CapacitorHttpPluginWeb = class extends WebPlugin {
 registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
 // src/services/appUpdater.ts
 var AppUpdaterNative = registerPlugin("AppUpdater");
-var SESSION_CHECK_KEY = "div_lashkar_update_checked_v1";
+var SESSION_CHECK_KEY = "div_lashkar_update_checked_v2";
+var SILENT_CACHE_TTL_MS = 12e4;
 function isNativeAndroidApp() {
 	return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 }
 function getBuildVersion() {
-	return "1.1.15".trim();
+	return "1.1.18".trim();
 }
 function getBuildVersionCode() {
-	const value = 215;
-	return Number.isFinite(value) ? value : 215;
+	const value = 218;
+	return Number.isFinite(value) ? value : 218;
 }
 function normalizeGithubRepo(raw) {
 	const trimmed = raw.trim();
@@ -44517,14 +44483,12 @@ async function getCurrentAppVersion() {
 		const info = await AppUpdaterNative.getAppInfo();
 		return {
 			versionName: info.versionName || getBuildVersion(),
-			versionCode: Number(info.versionCode) || getBuildVersionCode(),
-			canRequestInstallPackages: Boolean(info.canRequestInstallPackages)
+			versionCode: Number(info.versionCode) || getBuildVersionCode()
 		};
 	} catch {}
 	return {
 		versionName: getBuildVersion(),
-		versionCode: getBuildVersionCode(),
-		canRequestInstallPackages: true
+		versionCode: getBuildVersionCode()
 	};
 }
 /**
@@ -44658,12 +44622,22 @@ async function applyWebUpdate() {
 async function checkForAppUpdate(options) {
 	const { versionName: currentVersion } = await getCurrentAppVersion();
 	if (options?.silent) try {
-		if (window.sessionStorage.getItem(SESSION_CHECK_KEY) === "1") return {
-			status: "up-to-date",
-			currentVersion
-		};
-		window.sessionStorage.setItem(SESSION_CHECK_KEY, "1");
+		const rawCached = window.sessionStorage.getItem(SESSION_CHECK_KEY);
+		if (rawCached) {
+			const parsed = JSON.parse(rawCached);
+			if (parsed?.result && parsed.version === currentVersion && typeof parsed.checkedAt === "number" && Date.now() - parsed.checkedAt < SILENT_CACHE_TTL_MS) return parsed.result;
+		}
 	} catch {}
+	const cacheResult = (result) => {
+		try {
+			window.sessionStorage.setItem(SESSION_CHECK_KEY, JSON.stringify({
+				checkedAt: Date.now(),
+				version: currentVersion,
+				result
+			}));
+		} catch {}
+		return result;
+	};
 	if (typeof navigator !== "undefined" && navigator.onLine === false) return {
 		status: "offline",
 		currentVersion,
@@ -44672,11 +44646,11 @@ async function checkForAppUpdate(options) {
 	const repo = getConfiguredGithubRepo();
 	const releasesUrl = repo ? `https://github.com/${repo}/releases` : void 0;
 	if (!isNativeAndroidApp()) {
-		if (await checkServiceWorkerUpdate()) return {
+		if (await checkServiceWorkerUpdate()) return cacheResult({
 			status: "update-available",
 			channel: "pwa",
 			currentVersion
-		};
+		});
 	}
 	if (!repo) return {
 		status: "unconfigured",
@@ -44685,25 +44659,25 @@ async function checkForAppUpdate(options) {
 	};
 	try {
 		const release = await fetchLatestGithubRelease(repo);
-		if (isVersionNewer(release.version, currentVersion)) return {
+		if (isVersionNewer(release.version, currentVersion)) return cacheResult({
 			status: "update-available",
 			channel: isNativeAndroidApp() ? "android-apk" : "pwa",
 			currentVersion,
 			release
-		};
-		return {
+		});
+		return cacheResult({
 			status: "up-to-date",
 			currentVersion,
 			release,
 			message: "نسخه نصب‌شده شما کاملاً به‌روز است."
-		};
+		});
 	} catch (err) {
 		const raw = err instanceof Error ? err.message : "";
-		if (raw === "RELEASE_NOT_FOUND") return {
+		if (raw === "RELEASE_NOT_FOUND") return cacheResult({
 			status: "up-to-date",
 			currentVersion,
 			message: "هنوز نسخه جدیدتری در بخش Releases گیتهاب منتشر نشده است."
-		};
+		});
 		if (raw === "RATE_LIMITED") return {
 			status: "error",
 			currentVersion,
@@ -44718,32 +44692,25 @@ async function checkForAppUpdate(options) {
 		};
 	}
 }
-async function openInstallPermissionSettings() {
-	if (!isNativeAndroidApp()) return;
-	await AppUpdaterNative.openInstallSettings();
+async function openExternalUpdateUrl(url) {
+	if (!url || !url.startsWith("https://")) throw new Error("آدرس دریافت فایل به‌روزرسانی معتبر نیست.");
+	if (isNativeAndroidApp()) {
+		await AppUpdaterNative.openExternalUrl({ url });
+		return;
+	}
+	window.open(url, "_blank", "noopener,noreferrer");
 }
-async function cancelAndroidUpdateDownload() {
-	if (!isNativeAndroidApp()) return;
+async function exitNativeApp() {
+	if (isNativeAndroidApp()) try {
+		await AppUpdaterNative.exitApp();
+		return;
+	} catch {}
 	try {
-		await AppUpdaterNative.cancelDownload();
+		window.close();
 	} catch {}
 }
-async function downloadAndInstallAndroidUpdate(release, onProgress) {
-	if (!release.apkUrl) throw new Error("فایل APK در این نسخه یافت نشد.");
-	const listener = await AppUpdaterNative.addListener("downloadProgress", (event) => {
-		onProgress(event);
-	});
-	try {
-		return (await AppUpdaterNative.downloadAndInstall({
-			url: release.apkUrl,
-			fileName: release.apkName || `div-o-lashkar-v${release.version}.apk`
-		})).status;
-	} finally {
-		await listener.remove();
-	}
-}
 // src/components/ProfileModal.tsx
-var ProfileModal = ({ isOpen, profile, records, isSyncing, feedback, appVersion, hasUpdateAvailable = false, onCheckUpdates, onClose, onSaveProfile, onSwitchAccount }) => {
+var ProfileModal = ({ isOpen, profile, records, isSyncing, feedback, appVersion, latestVersion, hasUpdateAvailable = false, onCheckUpdates, onClose, onSaveProfile, onSwitchAccount }) => {
 	const [usernameInput, setUsernameInput] = import_react.useState(profile.username);
 	const [selectedAvatarId, setSelectedAvatarId] = import_react.useState(profile.avatarId);
 	const [confirmReset, setConfirmReset] = import_react.useState(false);
@@ -44956,8 +44923,8 @@ var ProfileModal = ({ isOpen, profile, records, isSyncing, feedback, appVersion,
 									})
 								]
 							}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-								className: "text-[11px] text-teal-800/85 tabular-nums",
-								children: [
+								className: "inline-flex items-center gap-1.5 text-[11px] text-teal-800/85 tabular-nums shrink-0",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
 									"نسخه",
 									" ",
 									/* @__PURE__ */ import_jsx_runtime.jsx("span", {
@@ -44965,7 +44932,18 @@ var ProfileModal = ({ isOpen, profile, records, isSyncing, feedback, appVersion,
 										className: "inline-block",
 										children: (appVersion || getBuildVersion()).replace(/\d/g, (d) => toPersianNumber(Number(d)))
 									})
-								]
+								] }), hasUpdateAvailable && latestVersion && /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+									className: "text-amber-800 font-bold",
+									children: [
+										"· جدید:",
+										" ",
+										/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+											dir: "ltr",
+											className: "inline-block",
+											children: latestVersion.replace(/\d/g, (d) => toPersianNumber(Number(d)))
+										})
+									]
+								})]
 							})]
 						}), !confirmReset ? /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 							type: "button",
@@ -45522,7 +45500,7 @@ var IwanArchOrnament = () => /* @__PURE__ */ import_jsx_runtime.jsxs("svg", {
 		})
 	]
 });
-var SetupWizard = ({ step, mode, humanSide, difficulty, player1Name, player2Name, player1Side, profile, isProfileSyncing, onStepChange, onModeChange, onHumanSideChange, onDifficultyChange, onPlayer1NameChange, onPlayer2NameChange, onSwapTwoPlayerSides, onOpenProfile, onOpenOnlinePlay, onOpenRules, onOpenAboutZavareh, onOpenLeaderboard, onOpenStages, appVersion, hasUpdateAvailable = false, onCheckUpdates, onStartGame }) => {
+var SetupWizard = ({ step, mode, humanSide, difficulty, player1Name, player2Name, player1Side, profile, isProfileSyncing, onStepChange, onModeChange, onHumanSideChange, onDifficultyChange, onPlayer1NameChange, onPlayer2NameChange, onSwapTwoPlayerSides, onOpenProfile, onOpenOnlinePlay, onOpenRules, onOpenAboutZavareh, onOpenLeaderboard, onOpenStages, appVersion, latestVersion, hasUpdateAvailable = false, onCheckUpdates, onStartGame }) => {
 	const [logoFailed, setLogoFailed] = import_react.useState(false);
 	const [splashFailed, setSplashFailed] = import_react.useState(false);
 	const player2Side = player1Side === "lashkar" ? "div" : "lashkar";
@@ -45681,9 +45659,20 @@ var SetupWizard = ({ step, mode, humanSide, difficulty, player1Name, player2Name
 												children: (appVersion || getBuildVersion()).replace(/\d/g, (d) => toPersianNumber(Number(d)))
 											})
 										] }),
-										hasUpdateAvailable && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "w-2 h-2 rounded-full bg-amber-600 shrink-0",
-											"aria-label": "نسخه جدید موجود است"
+										hasUpdateAvailable && /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+											className: "inline-flex items-center gap-1 text-amber-800 font-semibold shrink-0",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+												className: "w-2 h-2 rounded-full bg-amber-600 shrink-0",
+												"aria-label": "نسخه جدید موجود است"
+											}), latestVersion && /* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
+												"· جدید:",
+												" ",
+												/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+													dir: "ltr",
+													className: "inline-block tabular-nums",
+													children: latestVersion.replace(/\d/g, (d) => toPersianNumber(Number(d)))
+												})
+											] })]
 										})
 									]
 								})
@@ -46358,67 +46347,38 @@ function formatReleaseDate(iso) {
 }
 var UpdateModal = ({ isOpen, isChecking, result, onCheckAgain, onClose }) => {
 	const [installPhase, setInstallPhase] = import_react.useState("idle");
-	const [progressEvent, setProgressEvent] = import_react.useState(null);
 	const [installError, setInstallError] = import_react.useState(null);
 	import_react.useEffect(() => {
 		if (!isOpen) {
-			if (installPhase !== "downloading") {
-				setInstallPhase("idle");
-				setProgressEvent(null);
-				setInstallError(null);
-			}
+			setInstallPhase("idle");
+			setInstallError(null);
 		}
-	}, [isOpen, installPhase]);
+	}, [isOpen]);
 	if (!isOpen) return null;
 	const isAndroid = isNativeAndroidApp();
-	const isDownloading = installPhase === "downloading";
 	const handleInstall = async () => {
 		if (!result || result.status !== "update-available") return;
 		if (result.channel === "pwa" && !isAndroid) {
 			if (result.release?.apkUrl) return;
-			setInstallPhase("installing");
+			setInstallPhase("opening");
 			await applyWebUpdate();
 			return;
 		}
-		if (!result.release?.apkUrl) {
+		const targetUrl = result.release?.apkUrl || result.release?.htmlUrl;
+		if (!targetUrl) {
 			setInstallPhase("error");
-			setInstallError("فایل نصبی APK در این نسخه در دسترس نیست.");
+			setInstallError("آدرس دریافت نسخه جدید در دسترس نیست.");
 			return;
 		}
 		setInstallError(null);
-		setInstallPhase("downloading");
-		setProgressEvent({
-			status: "downloading",
-			progress: 0,
-			receivedBytes: 0,
-			totalBytes: result.release.apkSizeBytes ?? 0
-		});
+		setInstallPhase("opening");
 		try {
-			const outcome = await downloadAndInstallAndroidUpdate(result.release, (evt) => {
-				setProgressEvent(evt);
-				if (evt.status === "installing") setInstallPhase("installing");
-			});
-			if (outcome === "permission-required") setInstallPhase("permission-required");
-			else if (outcome === "cancelled") {
-				setInstallPhase("idle");
-				setProgressEvent(null);
-			} else setInstallPhase("installing");
+			await openExternalUpdateUrl(targetUrl);
+			setInstallPhase("idle");
 		} catch {
 			setInstallPhase("error");
-			setInstallError("دانلود یا اجرای فایل به‌روزرسانی ناموفق بود. لطفاً اتصال اینترنت را بررسی کرده و دوباره تلاش کنید.");
+			setInstallError("باز کردن لینک دریافت نسخه جدید انجام نشد. لطفاً دوباره تلاش کنید.");
 		}
-	};
-	const handleOpenSettings = async () => {
-		try {
-			await openInstallPermissionSettings();
-		} catch {
-			setInstallError("امکان باز کردن تنظیمات مجوز نصب فراهم نشد.");
-		}
-	};
-	const handleCancelDownload = async () => {
-		await cancelAndroidUpdateDownload();
-		setInstallPhase("idle");
-		setProgressEvent(null);
 	};
 	const release = result && "release" in result ? result.release : void 0;
 	const currentVersionLabel = result ? toPersianVersion(result.currentVersion) : "—";
@@ -46430,9 +46390,7 @@ var UpdateModal = ({ isOpen, isChecking, result, onCheckAgain, onClose }) => {
 		role: "dialog",
 		"aria-modal": "true",
 		"aria-label": "بررسی به‌روزرسانی برنامه",
-		onClick: () => {
-			if (!isDownloading) onClose();
-		},
+		onClick: onClose,
 		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 			className: "animate-panel-enter w-full max-w-md max-h-[90dvh] rounded-t-3xl sm:rounded-3xl bg-[#FAF6EE] border-t sm:border border-amber-900/20 shadow-2xl flex flex-col overflow-hidden",
 			onClick: (e) => e.stopPropagation(),
@@ -46471,10 +46429,9 @@ var UpdateModal = ({ isOpen, isChecking, result, onCheckAgain, onClose }) => {
 						})]
 					}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 						type: "button",
-						disabled: isDownloading,
 						onClick: onClose,
 						"aria-label": "بستن",
-						className: "min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-amber-100/80 hover:bg-white/10 disabled:opacity-40 transition-colors cursor-pointer shrink-0",
+						className: "min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-amber-100/80 hover:bg-white/10 transition-colors cursor-pointer shrink-0",
 						children: /* @__PURE__ */ import_jsx_runtime.jsx(X, { className: "w-5 h-5" })
 					})]
 				})]
@@ -46597,54 +46554,13 @@ var UpdateModal = ({ isOpen, isChecking, result, onCheckAgain, onClose }) => {
 									})
 								]
 							}),
-							installPhase === "downloading" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "rounded-2xl bg-[#F5EFE4] border border-stone-900/12 p-4 space-y-2.5",
-								children: [
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center justify-between text-xs font-semibold text-stone-800",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "در حال دانلود فایل به‌روزرسانی..." }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "tabular-nums",
-											children: progressEvent && progressEvent.progress > 0 ? `${toPersianNumber(progressEvent.progress)}٪` : "—"
-										})]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-										className: "w-full h-2.5 rounded-full bg-stone-900/12 overflow-hidden",
-										children: /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-											className: "h-full bg-teal-800 transition-all duration-150 rounded-full",
-											style: { width: `${Math.max(4, Math.min(100, progressEvent?.progress ?? 0))}%` }
-										})
-									}),
-									progressEvent && progressEvent.totalBytes > 0 && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "text-[11px] text-stone-600 text-left tabular-nums",
-										dir: "ltr",
-										children: [
-											formatBytesToMB(progressEvent.receivedBytes),
-											" /",
-											" ",
-											formatBytesToMB(progressEvent.totalBytes)
-										]
-									})
-								]
+							isAndroid && release?.apkUrl && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: "text-[11px] leading-5 text-stone-600 bg-[#F5EFE4] border border-stone-900/10 rounded-xl px-3 py-2",
+								children: "برای امنیت بیشتر، فایل به‌روزرسانی از طریق مرورگر گوشی دانلود می‌شود تا بدون نیاز به مجوز نصب درون‌برنامه‌ای نصب شود."
 							}),
-							installPhase === "installing" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							installPhase === "opening" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 								className: "rounded-2xl bg-teal-50 border border-teal-300 p-4 flex items-center gap-2.5 text-xs font-medium text-teal-950",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx(LoaderCircle, { className: "w-4 h-4 text-teal-800 animate-spin shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: isAndroid ? "فایل دانلود شد؛ در حال باز کردن نصب‌کننده اندروید..." : "در حال اعمال نسخه جدید و بارگذاری مجدد..." })]
-							}),
-							installPhase === "permission-required" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "rounded-2xl bg-amber-50 border border-amber-300 p-4 space-y-2.5",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex items-start gap-2 text-xs text-amber-950 leading-5",
-									children: [/* @__PURE__ */ import_jsx_runtime.jsx(ShieldAlert, { className: "w-4 h-4 text-amber-800 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsxs("p", { children: [
-										"برای نصب آپدیت از درون برنامه، یک‌بار اجازه ",
-										/* @__PURE__ */ import_jsx_runtime.jsx("strong", { children: "«نصب از منابع ناشناخته»" }),
-										" را برای «دیو و لشکر» فعال کنید و سپس روی «تلاش مجدد نصب» بزنید."
-									] })]
-								}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-									type: "button",
-									onClick: handleOpenSettings,
-									className: "w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-700/35 bg-white hover:bg-amber-100/60 text-xs font-bold text-amber-950 cursor-pointer",
-									children: [/* @__PURE__ */ import_jsx_runtime.jsx(Settings, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "باز کردن تنظیمات مجوز نصب" })]
-								})]
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx(LoaderCircle, { className: "w-4 h-4 text-teal-800 animate-spin shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: isAndroid ? "در حال باز کردن صفحه دریافت نسخه جدید در مرورگر..." : "در حال اعمال نسخه جدید و بارگذاری مجدد..." })]
 							}),
 							installPhase === "error" && installError && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 								className: "rounded-2xl bg-red-50 border border-red-200 p-3.5 text-xs text-red-900 leading-5",
@@ -46654,12 +46570,7 @@ var UpdateModal = ({ isOpen, isChecking, result, onCheckAgain, onClose }) => {
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "pt-1 flex flex-col gap-2",
-						children: [!isChecking && result?.status === "update-available" && /* @__PURE__ */ import_jsx_runtime.jsx(import_jsx_runtime.Fragment, { children: installPhase === "downloading" ? /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-							type: "button",
-							onClick: handleCancelDownload,
-							className: "w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-stone-900/15 bg-[#F5EFE4] hover:bg-stone-200/70 text-stone-800 font-bold text-sm cursor-pointer",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "لغو دانلود" })
-						}) : hasWebOnlyReleaseLink && release?.apkUrl ? /* @__PURE__ */ import_jsx_runtime.jsxs("a", {
+						children: [!isChecking && result?.status === "update-available" && /* @__PURE__ */ import_jsx_runtime.jsx(import_jsx_runtime.Fragment, { children: hasWebOnlyReleaseLink && release?.apkUrl ? /* @__PURE__ */ import_jsx_runtime.jsxs("a", {
 							href: release.apkUrl,
 							target: "_blank",
 							rel: "noopener noreferrer",
@@ -46673,11 +46584,11 @@ var UpdateModal = ({ isOpen, isChecking, result, onCheckAgain, onClose }) => {
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx(ExternalLink, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "مشاهده نسخه جدید در گیتهاب" })]
 						}) : /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 							type: "button",
-							disabled: installPhase === "installing",
+							disabled: installPhase === "opening",
 							onClick: handleInstall,
 							className: "w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white font-bold text-sm shadow-sm transition-all cursor-pointer",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Download, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: installPhase === "permission-required" || installPhase === "error" ? "تلاش مجدد دانلود و نصب" : isAndroid ? "دانلود و نصب آپدیت" : "به‌روزرسانی و بارگذاری مجدد" })]
-						}) }), installPhase !== "downloading" && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							children: [isAndroid ? /* @__PURE__ */ import_jsx_runtime.jsx(ExternalLink, { className: "w-4 h-4" }) : /* @__PURE__ */ import_jsx_runtime.jsx(Download, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: installPhase === "error" ? "تلاش مجدد" : isAndroid ? "دانلود نسخه جدید در مرورگر" : "به‌روزرسانی و بارگذاری مجدد" })]
+						}) }), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 							type: "button",
 							disabled: isChecking,
 							onClick: onCheckAgain,
@@ -46836,7 +46747,9 @@ function App() {
 	const [isUpdateModalOpen, setIsUpdateModalOpen] = import_react.useState(false);
 	const [isCheckingUpdate, setIsCheckingUpdate] = import_react.useState(false);
 	const [updateResult, setUpdateResult] = import_react.useState(null);
+	const [isExitConfirmOpen, setIsExitConfirmOpen] = import_react.useState(false);
 	const hasUpdateAvailable = updateResult?.status === "update-available";
+	const latestAvailableVersion = updateResult?.status === "update-available" ? updateResult.release?.version : void 0;
 	const dropdownRef = import_react.useRef(null);
 	const profileRef = import_react.useRef(profile);
 	const recordsRef = import_react.useRef(records);
@@ -47076,7 +46989,7 @@ function App() {
 		leaderboardState.open,
 		isProfileOpen
 	]);
-	const isMatchActive = screen === "playing" && !isGameEnded && !stageFailedByMoveLimit && !pendingConfirmAction && !activeInfoDialog && !isProfileOpen && !onlineLobbyOpen && !leaderboardState.open;
+	const isMatchActive = screen === "playing" && !isGameEnded && !stageFailedByMoveLimit && !pendingConfirmAction && !isExitConfirmOpen && !activeInfoDialog && !isProfileOpen && !onlineLobbyOpen && !leaderboardState.open;
 	import_react.useEffect(() => {
 		if (!isMatchActive) return;
 		const timer = window.setInterval(() => {
@@ -47634,6 +47547,84 @@ function App() {
 		handleOpenStageList,
 		handleBackToMenu
 	]);
+	const handleHardwareBack = import_react.useCallback(() => {
+		if (isExitConfirmOpen) {
+			setIsExitConfirmOpen(false);
+			return;
+		}
+		if (pendingConfirmAction) {
+			setPendingConfirmAction(null);
+			return;
+		}
+		if (isDropdownOpen) {
+			setIsDropdownOpen(false);
+			return;
+		}
+		if (isUpdateModalOpen) {
+			setIsUpdateModalOpen(false);
+			return;
+		}
+		if (onlineLobbyOpen) {
+			if (onlineLobbyPhaseRef.current === "searching" || onlineLobbyPhaseRef.current === "waiting") handleCancelOnlineSearch();
+			else {
+				setOnlineLobbyOpen(false);
+				setOnlineLobbyPhase("idle");
+			}
+			return;
+		}
+		if (isProfileOpen) {
+			setIsProfileOpen(false);
+			return;
+		}
+		if (leaderboardState.open) {
+			setLeaderboardState((prev) => ({
+				...prev,
+				open: false
+			}));
+			return;
+		}
+		if (activeInfoDialog) {
+			setActiveInfoDialog(null);
+			return;
+		}
+		if (screen === "playing") {
+			requestGuardedAction(mode === "stages" ? "stages" : "menu");
+			return;
+		}
+		if (screen === "stage-select") {
+			setSetupStep("mode");
+			setScreen("setup");
+			return;
+		}
+		if (setupStep === "difficulty") setSetupStep("players");
+		else if (setupStep === "players") setSetupStep("mode");
+		else if (setupStep === "mode") setSetupStep("splash");
+		else setIsExitConfirmOpen(true);
+	}, [
+		isExitConfirmOpen,
+		pendingConfirmAction,
+		isDropdownOpen,
+		isUpdateModalOpen,
+		onlineLobbyOpen,
+		isProfileOpen,
+		leaderboardState.open,
+		activeInfoDialog,
+		screen,
+		mode,
+		setupStep,
+		handleCancelOnlineSearch,
+		requestGuardedAction
+	]);
+	const hardwareBackRef = import_react.useRef(handleHardwareBack);
+	import_react.useEffect(() => {
+		hardwareBackRef.current = handleHardwareBack;
+	}, [handleHardwareBack]);
+	import_react.useEffect(() => {
+		window.__handleAppBack = () => hardwareBackRef.current();
+		return () => {
+			delete window.__handleAppBack;
+		};
+	}, []);
 	const handleUndo = () => {
 		if (mode === "online" || history.length === 0 || isAIThinking) return;
 		if (mode === "ai" || mode === "stages") {
@@ -47897,6 +47888,19 @@ function App() {
 		onCheckAgain: () => void handleCheckForUpdates(),
 		onClose: () => setIsUpdateModalOpen(false)
 	});
+	const exitConfirmModal = /* @__PURE__ */ import_jsx_runtime.jsx(ConfirmActionModal, {
+		isOpen: isExitConfirmOpen,
+		title: "خروج از بازی؟",
+		message: "آیا می‌خواهید از محیط بازی دیو و لشکر خارج شوید؟",
+		confirmLabel: "بله، خروج از بازی",
+		cancelLabel: "انصراف و ماندن",
+		variant: "danger",
+		onConfirm: () => {
+			setIsExitConfirmOpen(false);
+			exitNativeApp();
+		},
+		onCancel: () => setIsExitConfirmOpen(false)
+	});
 	const profileModal = /* @__PURE__ */ import_jsx_runtime.jsx(ProfileModal, {
 		isOpen: isProfileOpen,
 		profile,
@@ -47904,6 +47908,7 @@ function App() {
 		isSyncing: isProfileSyncing,
 		feedback: profileFeedback,
 		appVersion,
+		latestVersion: latestAvailableVersion,
 		hasUpdateAvailable,
 		onCheckUpdates: () => void handleCheckForUpdates(),
 		onClose: () => setIsProfileOpen(false),
@@ -48038,6 +48043,7 @@ function App() {
 			}),
 			onOpenStages: handleOpenStageList,
 			appVersion,
+			latestVersion: latestAvailableVersion,
 			hasUpdateAvailable,
 			onCheckUpdates: () => void handleCheckForUpdates(),
 			onStartGame: handleStartMatch
@@ -48046,7 +48052,8 @@ function App() {
 		leaderboardModal,
 		profileModal,
 		onlineMatchmakingModal,
-		updateModal
+		updateModal,
+		exitConfirmModal
 	] });
 	if (screen === "stage-select") return /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
 		/* @__PURE__ */ import_jsx_runtime.jsx(StageSelectView, {
@@ -48067,7 +48074,8 @@ function App() {
 		leaderboardModal,
 		profileModal,
 		onlineMatchmakingModal,
-		updateModal
+		updateModal,
+		exitConfirmModal
 	] });
 	const stageMovesLeft = activeStage ? Math.max(0, activeStage.maxMoves - stageMovesUsed) : 0;
 	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -48756,6 +48764,7 @@ function App() {
 				onConfirm: handleConfirmPendingAction,
 				onCancel: () => setPendingConfirmAction(null)
 			}),
+			exitConfirmModal,
 			/* @__PURE__ */ import_jsx_runtime.jsx(GameOverModal, {
 				mode,
 				gameState,
